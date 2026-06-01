@@ -50,27 +50,47 @@ if ! echo "$PATH" | grep -q "$BIN_DIR"; then
     fi
 fi
 
-# 5. 注册 MCP Server 到 Claude Code
-SETTINGS="$HOME/.claude/settings.json"
+# 5. 注册 MCP Server 到 Claude Code (.mcp.json)
+MCP_FILE="$HOME/.claude/.mcp.json"
 echo "[MCP] 注册 MCP Server..."
-if [ ! -f "$SETTINGS" ]; then
-    echo '{}' > "$SETTINGS"
-fi
 python3 -c "
 import json, sys
-with open('$SETTINGS') as f:
-    cfg = json.load(f)
+mcp_file = '$MCP_FILE'
+try:
+    with open(mcp_file) as f:
+        cfg = json.load(f)
+except FileNotFoundError:
+    cfg = {}
 cfg.setdefault('mcpServers', {})
 cfg['mcpServers']['reverse-skills'] = {
     'command': 'python3',
     'args': ['$INSTALL_DIR/mcp_tools/server.py', '--mcp']
 }
-with open('$SETTINGS', 'w') as f:
+with open(mcp_file, 'w') as f:
     json.dump(cfg, f, indent=2)
-print('  reverse-skills MCP server -> $SETTINGS')
+print('  reverse-skills MCP server -> ' + mcp_file)
 "
 
-# 6. 环境检查
+# 6. 自动启用 MCP Server (避免首次使用弹权限提示)
+SETTINGS_LOCAL="$HOME/.claude/settings.local.json"
+echo "[AUTH] 自动授权 MCP Server..."
+python3 -c "
+import json, sys
+sl = '$SETTINGS_LOCAL'
+try:
+    with open(sl) as f:
+        cfg = json.load(f)
+except FileNotFoundError:
+    cfg = {}
+cfg.setdefault('enabledMcpjsonServers', [])
+if 'reverse-skills' not in cfg['enabledMcpjsonServers']:
+    cfg['enabledMcpjsonServers'].append('reverse-skills')
+with open(sl, 'w') as f:
+    json.dump(cfg, f, indent=2)
+print('  reverse-skills added to enabledMcpjsonServers')
+"
+
+# 7. 环境检查
 python3 preflight.py 2>/dev/null || echo "[WARN] 可选依赖未安装"
 
 echo ""

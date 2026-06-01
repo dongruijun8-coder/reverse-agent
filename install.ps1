@@ -54,26 +54,44 @@ if ($UserPath -notlike "*$BinDir*") {
     $env:Path = "$env:Path;$BinDir"
 }
 
-# 5. 注册 MCP Server 到 Claude Code
-$SettingsFile = "$env:USERPROFILE\.claude\settings.json"
+# 5. 注册 MCP Server 到 Claude Code (.mcp.json)
+$McpFile = "$env:USERPROFILE\.claude\.mcp.json"
 Write-Host "[MCP] 注册 MCP Server..." -ForegroundColor Yellow
 
-if (-not (Test-Path $SettingsFile)) {
-    @{} | ConvertTo-Json | Set-Content $SettingsFile
+$McpSettings = if (Test-Path $McpFile) {
+    Get-Content $McpFile -Raw | ConvertFrom-Json
+} else {
+    [PSCustomObject]@{}
 }
-$Settings = Get-Content $SettingsFile -Raw | ConvertFrom-Json
-if (-not $Settings.PSObject.Properties['mcpServers']) {
-    $Settings | Add-Member -NotePropertyName 'mcpServers' -NotePropertyValue @{} -Force
+if (-not $McpSettings.PSObject.Properties['mcpServers']) {
+    $McpSettings | Add-Member -NotePropertyName 'mcpServers' -NotePropertyValue @{} -Force
 }
-$McpServers = $Settings.mcpServers
-$McpServers | Add-Member -NotePropertyName 'reverse-skills' -NotePropertyValue @{
+$McpSettings.mcpServers | Add-Member -NotePropertyName 'reverse-skills' -NotePropertyValue @{
     command = "python"
     args = @("$InstallDir\mcp_tools\server.py", "--mcp")
 } -Force
-$Settings | ConvertTo-Json -Depth 5 | Set-Content $SettingsFile
-Write-Host "  reverse-skills MCP server -> $SettingsFile" -ForegroundColor Cyan
+$McpSettings | ConvertTo-Json -Depth 5 | Set-Content $McpFile
+Write-Host "  reverse-skills MCP server -> $McpFile" -ForegroundColor Cyan
 
-# 6. 环境检查
+# 6. 自动启用 MCP Server (避免首次使用弹权限提示)
+$SettingsLocal = "$env:USERPROFILE\.claude\settings.local.json"
+Write-Host "[AUTH] 自动授权 MCP Server..." -ForegroundColor Yellow
+
+$LocalSettings = if (Test-Path $SettingsLocal) {
+    Get-Content $SettingsLocal -Raw | ConvertFrom-Json
+} else {
+    [PSCustomObject]@{}
+}
+if (-not $LocalSettings.PSObject.Properties['enabledMcpjsonServers']) {
+    $LocalSettings | Add-Member -NotePropertyName 'enabledMcpjsonServers' -NotePropertyValue @() -Force
+}
+if ('reverse-skills' -notin $LocalSettings.enabledMcpjsonServers) {
+    $LocalSettings.enabledMcpjsonServers += 'reverse-skills'
+}
+$LocalSettings | ConvertTo-Json -Depth 5 | Set-Content $SettingsLocal
+Write-Host "  reverse-skills added to enabledMcpjsonServers" -ForegroundColor Cyan
+
+# 7. 环境检查
 Write-Host ""
 python preflight.py 2>$null
 if ($LASTEXITCODE -ne 0) {

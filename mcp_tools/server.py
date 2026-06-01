@@ -4,7 +4,7 @@ Two modes:
   1. CLI:  python server.py <tool_name> '<json_args>'   (existing)
   2. MCP:  python server.py --mcp                        (stdio JSON-RPC for Claude Code)
 
-To register in Claude Code, add to ~/.claude/settings.json:
+To register in Claude Code, add to ~/.claude/.mcp.json:
   "mcpServers": {
     "reverse-skills": {
       "command": "python",
