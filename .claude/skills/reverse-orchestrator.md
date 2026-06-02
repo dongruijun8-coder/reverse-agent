@@ -284,6 +284,41 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
 
 **Goal:** Capture HTTP traffic, bypass SSL pinning if needed. CRITICAL: capture BOTH cold start (App/init, device registration) AND warm (logged-in) traffic.
 
+**Pre-flight Checks (execute BEFORE any capture):**
+
+0a. **Verify proxy is functional:**
+   - Start mitmproxy: `proxy_start(port=8080, output_dir=...)`
+   - Set proxy on device: `adb_shell("settings put global http_proxy <host>:8080")`
+   - Test with a known HTTP app: `adb_shell("am start -a android.intent.action.VIEW -d http://httpbin.org/get")`
+   - Call `proxy_list_flows()` → at least 1 flow captured = proxy works
+   - Remove test proxy: `adb_shell("settings put global http_proxy :0")`
+
+0b. **Check SSL pinning status:**
+   - IF Phase 0 `network_pinning == true` → skip system proxy chain, go directly to Frida SSL unpin
+   - IF `network_pinning == false` → proceed with system proxy chain
+   - Record decision in workflow.json: `ssl_strategy: "<strategy>"`
+
+0c. **Verify Magisk DenyList (if applicable):**
+   - IF packer in ["网易易盾", "360加固", "Tencent Legu", "梆梆加固", "爱加密"] OR libemulatordetector.so detected:
+     - Call `adb_health_check(package=<package>, check_magisk=True)` 
+     - Verify `checks.magisk_denylist == true`
+     - IF `magisk_denylist == false`:
+       - Run: `adb_shell("magisk --denylist add <package>")`
+       - PAUSE — notify user: "Magisk DenyList 未添加目标应用，已自动添加，请重启应用后确认"
+   - IF packer == "none" → skip DenyList check
+
+0d. **Verify anti-debug surface:**
+   - IF packer != "360":
+     - Run `adb_shell("ps | grep -E 'frida|hluda'")` → confirm server running
+     - IF no server → go back to Phase 0.5 and start frida/hluda server
+   - IF packer == "360" → mark `anti_debug_skipped` (known incompatible)
+
+0e. **Check CA certificate installation:**
+   - Run `adb_shell("ls /system/etc/security/cacerts/ | head -5")`
+   - IF cert not found → return to Phase 0.5 step 6 and reinstall
+
+**After all pre-flight checks pass, begin capture:**
+
 **Steps:**
 1. IF packer == "360": skip ALL hook strategies (anti_patterns.md)
 2. Call `proxy_start(port=8080, output_dir=...)` → start mitmproxy
@@ -300,42 +335,131 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
    → Skip to SSL bypass strategies (step 8)
 
 **2b. Warm / UI Traversal Capture:**
-8. Launch app (if not already running), wait 60s, call `proxy_list_flows()` → check for initial traffic
-9. **UI 遍历提示:** 生成操作清单，提示用户在模拟器上手动点击各个页面，触发更多 API 请求：
-   - 根据 AndroidManifest 的 Activity 列表 + 常见泛娱乐 app 模式，生成结构化操作清单
-   - 每完成一项提示用户回车确认，或一次性列出全部让用户自行遍历
-   - 清单模板（按 app 类型调整）：
-     ```
-     □ 首页/推荐页 — 下拉刷新，等待加载完成
-     □ 房间/直播间列表 — 上下滑动，点击进入任意房间
-     □ 房间内 — 等待 30s，切换公屏/私聊 tab（如有）
-     □ 排行榜/榜单页 — 切换日榜/周榜/总榜 tab
-     □ 搜索页 — 搜索一个常见关键词
-     □ 用户个人页 — 点击头像进入，查看关注/粉丝列表
-     □ 设置/关于页 — 进入设置页面
-     □ 充值/钱包页 — 进入（不实际支付）
-     ```
-   - 用户确认全部完成后继续下一步
-10. Call `proxy_list_flows()` → 统计新增流量，确认覆盖了预期端点
-11. **Analyze cold start flows separately:** For flows from step 2a:
+
+8. Launch app (if not already running), wait 60s, call `proxy_list_flows()` → check for background traffic
+
+9. ### ⚠️ 交互检查点: UI 遍历 (Interactive Checkpoint)
+
+   **Agent必须在此暂停。** 用户需要在模拟器上手动点击各个页面来触发API请求。
+
+   **为什么必须手动操作:**
+   - 自动化 UI 遍历 (monkey/ADB 注入) 可能触发反作弊检测
+   - 动态加载内容 (直播间、排行榜、IM消息) 只有真实交互才能触发
+   - Monkey 测试无法保证覆盖所有API端点
+
+   **输出以下结构化清单给用户:**
+
+   ```
+   ┌─────────────────────────────────────────────────────┐
+   │  ⚠️  请在模拟器上一项一项完成以下操作              │
+   │  完成一项后在对话中输入 "done <编号>"               │
+   │  全部完成后说 "all done" 继续分析                   │
+   └─────────────────────────────────────────────────────┘
+
+   必做 (Core Pages — 覆盖核心API):
+   □ [1] 首页/推荐页 — 下拉刷新 3 次，等待加载完成
+   □ [2] 房间/直播间列表 — 上下滑动至少 3 屏，点击进入任意房间
+   □ [3] 房间内 — 停留 60 秒以上，切换公屏/私聊/礼物/榜单 tab
+   □ [4] 排行榜/榜单页 — 切换日榜/周榜/总榜，至少 3 个 tab
+   □ [5] 搜索页 — 搜索常见关键词 (如 "123", "test")
+   □ [6] 用户个人页 — 点击任意用户头像进入，查看关注/粉丝列表
+   □ [7] 设置/关于页 — 进入设置页面
+   □ [8] 充值/钱包页 — 进入充值/钱包页面 (不实际支付)
+   □ [9] 消息/私信页 — 进入消息列表，打开任意对话
+
+   建议做 (Discovery Pages — 发现意外端点):
+   □ [10] 注册/登录页 — 查看登录form字段
+   □ [11] 任务/签到页 — 如果有
+   □ [12] VIP/会员页 — 如果有
+   □ [13] 活动/赛事页 — 如果有活动入口
+   ```
+
+   **输出 PAUSE 指令:**
+   ```
+   [PAUSE] 当前已捕获 {N} 个请求。请完成上面至少 [1]-[9]。
+   完成后输入 "all done"。跳过某项输入 "skip <编号>"。
+   ```
+
+   - 用户说 "all done" → 继续步骤 10
+   - 用户说 "skip all" → 记录 `ui_traversal: "skipped"` → 继续步骤 10
+
+10. Call `proxy_list_flows()` → 统计新增流量
+
+11. ### 📊 端点发现报告 (Endpoint Discovery Report)
+
+    对比遍历前后捕获的端点，输出:
+
+    ```
+    ┌─────────────────────────────────────────────────────┐
+    │  📊 端点发现报告                                     │
+    ├─────────────────────────────────────────────────────┤
+    │  遍历前: {N} flows, {M} unique paths               │
+    │  遍历后: {N'} flows, {M'} unique paths             │
+    │  新增端点: {新增数}                                  │
+    ├─────────────────────────────────────────────────────┤
+    │  ✅ 已发现 (核心端点):                              │
+    │  □ 房间列表 → 端点路径                              │
+    │  □ 房间详情 → 端点路径                              │
+    │  □ 排行榜   → 端点路径                              │
+    │  □ 用户信息 → 端点路径                              │
+    │  □ 搜索     → 端点路径                              │
+    ├─────────────────────────────────────────────────────┤
+    │  ⚠️ 缺失 (常见但未发现):                           │
+    │  □ 房间列表 (all_rooms)      → 继续遍历            │
+    │  □ 排行榜 (ranking)          → 继续遍历            │
+    │  □ 发送消息 (send_msg)       → 可能非HTTP协议      │
+    ├─────────────────────────────────────────────────────┤
+    │  🆕 意外发现 (不在标准模式中):                      │
+    │  □ 活动/赛事 /UI/Activity/...                       │
+    │  □ 公会/家族 /UI/Guild/...                          │
+    │  □ 直播相关 /UI/Live/...                             │
+    └─────────────────────────────────────────────────────┘
+    ```
+
+    **如何判断 "Expected" vs "Missing":**
+    - 从 Phase 0 manifest 的 Activity 列表推断页面类型
+    - 从字符串搜索的 URL 路径推断预期端点
+    - 泛娱乐 app 核心端点: room_list, room_detail, ranking, user_profile, search, login, gift_list, wallet, follow_list, message_list
+
+    **如果核心端点缺失 (room_list 或 ranking):**
+    - 标记 `missing_core_endpoints: true`
+    - PAUSE → 提示: "核心端点未发现。请确认是否已执行相关操作？是否 app 使用非HTTP协议？"
+    - 等待用户: "retry traversal" / "continue with partial"
+
+    **记录到 workflow.json:**
+    ```json
+    {
+      "ui_traversal": {
+        "completed_items": [],
+        "skipped_items": [],
+        "flows_before": N,
+        "flows_after": N2,
+        "endpoints_discovered": M2,
+        "core_endpoints_found": [],
+        "core_endpoints_missing": []
+      }
+    }
+    ```
+
+12. **Analyze cold start flows separately:** For flows from step 2a:
     - Extract `devicetoken` format (e.g. `v3:AAAAA...`) → note length, prefix, encoding
     - Extract `clientsession` → note format (UUID? hex? custom?)
     - Extract `smdeviceid` if present → third-party device fingerprint (数美/NetEngine)
     - Save all cold start headers to `project/{app}/cold_start_headers.json`
-12. IF no traffic: follow `~/.claude/reverse-skills/kb/patterns/ssl_bypass_strategies.md` decision tree
-13. Run hook track in parallel (if not skipped): hook_gen_frida → hook_run → collect keys
-14. Call `proxy_stop()` → export .mitm file
-15. Log all strategies attempted + results to strategy_stack
-16. IF all strategies exhausted: L3 path abandonment → continue with H5-only analysis
+13. IF no traffic: follow `~/.claude/reverse-skills/kb/patterns/ssl_bypass_strategies.md` decision tree
+14. Run hook track in parallel (if not skipped): hook_gen_frida → hook_run → collect keys
+15. Call `proxy_stop()` → export .mitm file
+16. Log all strategies attempted + results to strategy_stack
+17. IF all strategies exhausted: L3 path abandonment → continue with H5-only analysis
 
-17. **Fill server.default_headers from traffic (NEW):**
+18. **Fill server.default_headers from traffic:**
     From any successful request:
     - Extract headers: clienttype, channel, build, appversion
     - Extract devicetype: run adb_device_info → use "ro.product.brand ro.product.model" (e.g. "Samsung SM-S9280")
     - Merge into config_scratch.server.default_headers (Phase 2 values take priority over Phase 1)
     - Save config_scratch.
 
-18. **Fill endpoints.all_rooms (NEW):**
+19. **Fill endpoints.all_rooms:**
     a. Identify room-list endpoint: scan all captured flows for responses that are JSON arrays where items contain ≥2 of {room_id, roomName, id, name}
     b. Prioritize candidates: path contains room/list/home > larger array response > has pagination params
     c. Determine single-step vs multi-step:
@@ -373,7 +497,7 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
        API has no corresponding type field → leave "" (no hardcoded "voice")
     g. Write to config_scratch.endpoints.all_rooms
 
-19. **Fill endpoints.ranking (NEW):**
+20. **Fill endpoints.ranking:**
     a. Identify ranking endpoint: scan flows for JSON array responses where items contain ≥2 of {uid, userId, nick, nickname}
     b. Format:
        ```json
@@ -402,7 +526,7 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
        - gender_values: all observed gender field values from ranking responses
     f. Write to config_scratch.endpoints.ranking + config_scratch.runtime_config_hints
 
-20. **Fill messaging params (NEW):**
+21. **Fill messaging params:**
     IF pipeline.messaging == "rest-json":
       - Search captured flows for im/msg/send → set send_path
       - Search captured flows for im/msg/preCheck → set precheck_path

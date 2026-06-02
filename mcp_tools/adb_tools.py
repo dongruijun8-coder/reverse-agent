@@ -9,14 +9,16 @@ from pathlib import Path
 _IS_MSYS = "MSYSTEM" in os.environ or "MINGW" in os.environ.get("MSYSTEM", "")
 
 
-def _adb(cmd: str, timeout: int = 30) -> dict:
+def _adb(cmd: str, timeout: int = 30, serial: str | None = None) -> dict:
     """Run an adb command and return structured result.
     Auto-adds MSYS_NO_PATHCONV=1 on MSYS2/MinGW to prevent path mangling.
+    When serial is provided, targets that specific device with -s <serial>.
     """
     prefix = "MSYS_NO_PATHCONV=1 " if _IS_MSYS else ""
+    serial_flag = f"-s {serial} " if serial else ""
     try:
         result = subprocess.run(
-            f"{prefix}adb {cmd}",
+            f"{prefix}adb {serial_flag}{cmd}",
             shell=True, capture_output=True, text=True, timeout=timeout
         )
         return {
@@ -31,14 +33,31 @@ def _adb(cmd: str, timeout: int = 30) -> dict:
         return {"status": "ERROR", "stdout": "", "stderr": str(e), "returncode": -1}
 
 
-def adb_device_info() -> dict:
-    """Get connected device information."""
-    r = _adb("devices")
+def adb_device_info(serial: str | None = None) -> dict:
+    """Get connected device information. Use serial to target a specific device
+    when multiple are connected."""
+    r = _adb("devices", serial=serial)
     devices = [line for line in r['stdout'].split('\n') if '\tdevice' in line]
     if not devices:
         return {"status": "ERROR", "error": "No device connected", "devices": 0}
 
-    info = {"status": "OK", "devices": len(devices), "serial": devices[0].split('\t')[0]}
+    info = {}
+
+    # If serial not provided but multiple devices exist, auto-select first and warn
+    if not serial:
+        if len(devices) > 1:
+            serial = devices[0].split('\t')[0]
+            other = [d.split('\t')[0] for d in devices[1:]]
+            info["warning"] = (
+                f"Multiple devices detected ({len(devices)}). "
+                f"Using first: {serial}. "
+                f"Others: {', '.join(other)}. "
+                f"Use serial=<serial> to target a specific device."
+            )
+        else:
+            serial = devices[0].split('\t')[0]
+
+    info.update({"status": "OK", "devices": len(devices), "serial": serial})
 
     props = {
         "model": "ro.product.model",
@@ -49,13 +68,13 @@ def adb_device_info() -> dict:
         "arch": "ro.product.cpu.abi",
     }
     for key, prop in props.items():
-        r = _adb(f"shell getprop {prop}")
+        r = _adb(f"shell getprop {prop}", serial=serial)
         info[key] = r['stdout'] if r['status'] == 'OK' else 'unknown'
 
-    r = _adb("shell whoami")
+    r = _adb("shell whoami", serial=serial)
     info['rooted'] = 'root' in r.get('stdout', '')
 
-    r = _adb("shell magisk -c 2>/dev/null")
+    r = _adb("shell magisk -c 2>/dev/null", serial=serial)
     info['magisk'] = r['stdout'] if r['status'] == 'OK' and r['stdout'] else None
 
     return info
@@ -239,35 +258,92 @@ def adb_health_check(package: str | None = None,
     }
 
 
-def adb_reconnect() -> dict:
-    """Try to recover device connection. Restarts adb server and reconnects."""
+def adb_reconnect(serial: str | None = None) -> dict:
+    """Try to recover device connection. Restarts adb server and reconnects.
+
+    Uses polling loops instead of fixed sleeps. On Windows, verifies adb root
+    actually succeeded (may report OK but fail silently due to driver issues).
+    """
+    import platform
+
     steps = []
+    is_windows = platform.system() == "Windows"
 
-    # 1. Kill and restart adb server
-    r = _adb("kill-server", timeout=5)
-    steps.append({"step": "kill-server", "result": "OK"})
-    time.sleep(1)
+    # 1. Kill adb server — check return code
+    r = _adb("kill-server", timeout=5, serial=serial)
+    kill_ok = r['returncode'] == 0
+    steps.append({
+        "step": "kill-server",
+        "result": "OK" if kill_ok else "FAILED",
+        "returncode": r['returncode'],
+        "stderr": r.get('stderr', '')[:200] if not kill_ok else None
+    })
 
-    r = _adb("start-server", timeout=10)
-    steps.append({"step": "start-server", "result": r['status']})
-    time.sleep(2)
+    # Poll: wait for adb daemon to actually die (max 5 seconds)
+    for _ in range(10):
+        time.sleep(0.5)
+        r = _adb("devices", timeout=3, serial=serial)
+        if 'daemon not running' in r.get('stderr', '').lower() or r['returncode'] != 0:
+            break
 
-    # 2. Check devices
-    r = _adb("devices")
+    # 2. Start server — poll until ready (max 10 seconds)
+    _adb("start-server", timeout=10, serial=serial)
+    server_ready = False
+    for _ in range(20):
+        time.sleep(0.5)
+        r = _adb("devices", timeout=5, serial=serial)
+        if r['returncode'] == 0 and 'List of devices' in r.get('stdout', ''):
+            server_ready = True
+            break
+    steps.append({
+        "step": "start-server",
+        "result": "OK" if server_ready else "TIMEOUT"
+    })
+    if not server_ready:
+        return {"status": "ERROR",
+                "error": "ADB server failed to start within 10 seconds.",
+                "steps": steps}
+
+    # 3. Check devices
+    r = _adb("devices", serial=serial)
     devices = [l for l in r['stdout'].split('\n') if '\tdevice' in l]
     steps.append({"step": "list-devices", "count": len(devices), "devices": devices})
 
     if not devices:
-        return {"status": "ERROR", "error": "No devices after reconnection. Check USB cable or emulator.",
+        return {"status": "ERROR",
+                "error": "No devices after reconnection. Check USB cable or emulator.",
                 "steps": steps}
 
-    # 3. Try root
-    r = _adb("root")
-    steps.append({"step": "adb-root", "result": r['status']})
-    time.sleep(1)
+    target = serial if serial else devices[0].split('\t')[0]
 
-    # 4. Verify root
-    r = _adb("shell whoami")
-    steps.append({"step": "verify-root", "is_root": 'root' in r.get('stdout', '')})
+    # 4. Try root
+    r = _adb("root", serial=serial)
+    steps.append({"step": "adb-root", "result": r['status'],
+                  "stdout": r.get('stdout', ''), "stderr": r.get('stderr', '')[:200]})
 
-    return {"status": "OK", "steps": steps, "device": devices[0].split('\t')[0] if devices else None}
+    # Poll: wait for adbd restart as root (max 5 seconds)
+    root_verified = False
+    for _ in range(10):
+        time.sleep(0.5)
+        r = _adb("shell whoami", timeout=3, serial=serial)
+        if r['status'] == 'OK' and 'root' in r.get('stdout', ''):
+            root_verified = True
+            break
+
+    steps.append({"step": "verify-root", "is_root": root_verified})
+
+    # Windows-specific: adb root sometimes reports success but doesn't actually grant root
+    if not root_verified and is_windows:
+        steps.append({
+            "step": "windows-note",
+            "result": "WARN",
+            "note": "On Windows, 'adb root' may report success but not actually grant root. "
+                    "If subsequent commands fail, try running 'adb shell' then 'su' to verify."
+        })
+
+    # 5. Verify device is responsive
+    r = _adb("shell getprop ro.product.model", timeout=5, serial=serial)
+    steps.append({"step": "device-responsive", "result": r['status'],
+                  "model": r.get('stdout', '') if r['status'] == 'OK' else None})
+
+    return {"status": "OK", "steps": steps, "device": target}

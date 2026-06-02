@@ -16,6 +16,84 @@
 - IF app crashes on launch (no packer) → suspect emulator detection → check ro.build.type, ro.build.tags, sensors
 - Priority: Magisk DenyList → Hide Props Config → device fingerprint spoof → real device fallback
 
+## Frida Injection Failure → Fallback Strategy
+
+### Generic Fallback Chain
+
+Triggers when frida-server spawn/attach fails for reasons OTHER than packer anti-frida (e.g. platform incompatibility, linker errors, SELinux):
+
+```
+frida-server spawn/attach FAILS ("Java is not defined", linker error)
+│
+├─ 1. DIAGNOSE: Platform incompatibility?
+│   ├─ Android 12+ x86_64 emulator (MuMu, LDPlayer) + frida 17.x?
+│   │   → Known incompatibility (APEX linker path on x86_64). Log reason.
+│   │   → Do NOT retry frida-server. Go to step 2.
+│   ├─ Android < 12 OR ARM64 device?
+│   │   → Try alternative frida version (frida 16.x)
+│   │   → IF still fails → Go to step 2.
+│   └─ Unknown cause?
+│       → Log full error to workflow.json
+│       → Restart frida-server: adb kill-server && adb root && restart
+│       → IF still fails → Go to step 2.
+│
+├─ 2. TRY: hluda-server (魔改 frida, x86_64 compatible + anti-detection)
+│   Method: Push hluda-server to /data/local/tmp/hluda-server, chmod 755, run as root
+│   Key advantage: handles APEX linker path on x86_64 (verified working on MuMu Android 12)
+│   IF hluda works → continue Phase 3 with hluda-based hooks
+│   IF hluda fails → Go to step 3.
+│
+├─ 3. TRY: frida-gadget injection (no frida-server needed on device)
+│   Method: Inject libfrida-gadget.so into APK
+│     a. Download gadget matching device arch: frida-gadget-<version>-android-<arch>.so.xz
+│     b. Decompress → rename to libfrida-gadget.so
+│     c. Patch APK: apk_unpack → add lib/<arch>/libfrida-gadget.so → re-sign → install
+│        OR use Objection: objection patchapk -s <apk_path>
+│     d. Install patched APK → launch → connect: frida -H 127.0.0.1:27042 -n <app>
+│   IF gadget works → continue Phase 3 with gadget-based hooks
+│   IF gadget fails (app crashes, port blocked) → Go to step 4.
+│
+├─ 4. TRY: LSPosed module (Xposed-based hook framework)
+│   Prerequisites: Magisk + LSPosed-Zygisk installed
+│     a. Generate LSPosed module: hook_gen_lsposed(hook_targets=<targets>, output_dir=...)
+│     b. Install module APK → enable in LSPosed Manager for target package
+│     c. Reboot device → launch app → check LSPosed logs
+│   IF LSPosed works → continue Phase 3 with LSPosed-based hooks
+│   IF LSPosed fails (module not loaded, app detects Xposed) → Go to step 5.
+│
+├─ 5. FINAL FALLBACK: H5 Static Analysis Only
+│   Action:
+│     a. Mark hooks_disabled: true in workflow.json
+│     b. Set hook_failure_reason: "<accumulated failure chain>"
+│     c. Set analysis_mode: "static_only" — skip all dynamic hook attempts
+│     d. Continue with H5/WebView JS static analysis from Phase 0 assets
+│     e. Phase 3: use Static JS Analysis Path ONLY
+│     f. Phase 4: auth strategy defaults to "manual-token" (user provides token)
+│   NOTIFY user:
+│     "所有动态 Hook 方案均失败。已自动回退到 H5 静态分析路径。
+│      建议: 在 ARM64 真机或 Android 11 以下模拟器上重试以完成动态分析。"
+│     PAUSE for user acknowledgment.
+```
+
+### Platform Compatibility Matrix
+
+| Device Type | Android | Arch | Frida 16.x | Frida 17.x | Recommendation |
+|-------------|---------|------|-----------|-----------|----------------|
+| Real device | Any | ARM64 | ✅ | ✅ | Frida 17.x |
+| MuMu 6/12 | 12 | x86_64 | ⚠️ partial | ❌ Java bridge broken | hluda-server 或 frida-gadget |
+| LDPlayer 9 | 9 | x86_64 | ✅ | ⚠️ | Frida 16.x 或 hluda |
+| AVD (Android Studio) | Any | x86_64 | ✅ | ✅ | Frida 17.x (Google images OK) |
+| Waydroid | 11 | x86_64 | ✅ | ⚠️ | Frida 16.x 或 hluda |
+
+### Recovery Path for Static-Only Projects
+
+When `hooks_disabled: true` and `analysis_mode: "static_only"`, the project can be later upgraded:
+1. User gets a compatible device (ARM64 phone / AVD) or sets up hluda-server
+2. Re-run with `--mode=update`
+3. Agent detects `hooks_disabled: true` → offers to re-run Phase 3 with dynamic hooks
+4. Dynamic findings replace or supplement static analysis
+5. Output path re-evaluated (may change from C to B)
+
 ## Frida Safety Guide (NIS / 加固 app 通用)
 
 ```

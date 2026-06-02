@@ -102,10 +102,12 @@ TOOLS = {
 
 TOOL_SCHEMAS = {
     "adb_device_info": {
-        "description": "Get connected Android device information (model, OS, root status, Magisk)",
+        "description": "Get connected Android device information (model, OS, root status, Magisk). Use serial=<id> to target a specific device when multiple are connected.",
         "inputSchema": {
             "type": "object",
-            "properties": {},
+            "properties": {
+                "serial": {"type": "string", "description": "Device serial number. Auto-detects first device if omitted."}
+            },
             "required": []
         }
     },
@@ -178,10 +180,12 @@ TOOL_SCHEMAS = {
         }
     },
     "adb_reconnect": {
-        "description": "Recover device connection — restart adb server, reconnect, re-root",
+        "description": "Recover device connection — restart adb server, reconnect, re-root. Uses polling to verify each step.",
         "inputSchema": {
             "type": "object",
-            "properties": {},
+            "properties": {
+                "serial": {"type": "string", "description": "Device serial number. Auto-detects first device if omitted."}
+            },
             "required": []
         }
     },
@@ -219,22 +223,23 @@ TOOL_SCHEMAS = {
         }
     },
     "apk_extract_manifest": {
-        "description": "Parse AndroidManifest.xml — extract package name, version, permissions, network security config",
+        "description": "Parse AndroidManifest.xml — extract package name, version, permissions, network security config. Uses aapt (needs original APK), androguard, or XML fallback.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "unpacked_dir": {"type": "string", "description": "Path to the unpacked APK directory"}
+                "unpacked_dir": {"type": "string", "description": "Path to the unpacked APK directory (must contain AndroidManifest.xml)"},
+                "apk_path": {"type": "string", "description": "Path to the original APK file. Required for aapt. Auto-searched in parent dirs if omitted."}
             },
             "required": ["unpacked_dir"]
         }
     },
     "apk_string_search": {
-        "description": "Scan APK files for URLs, API keys, IP addresses, and other patterns",
+        "description": "Scan APK files for URLs, API keys, IP addresses, and other patterns. Patterns can be plain regex strings or (regex, category) tuples.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "unpacked_dir": {"type": "string", "description": "Path to the unpacked APK directory"},
-                "patterns": {"type": "array", "items": {"type": "string"}, "description": "Optional custom regex patterns"}
+                "patterns": {"type": "array", "items": {"type": "string"}, "description": "Optional custom regex patterns. Results go under 'custom' category if plain strings."}
             },
             "required": ["unpacked_dir"]
         }
