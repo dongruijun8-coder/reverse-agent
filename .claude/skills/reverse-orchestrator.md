@@ -165,6 +165,42 @@ Agent 在以下场景暂停, 等待用户操作或输入:
 - 从未知模式强制退出(L4)前 → 必须先写 proposal 记录上下文
 - Phase 5 完成后列出本次产生的所有提案
 
+### 9. 逆向报告 (Workflow Report)
+
+**全程维护一个报告文件:** `projects/{app}/workflow-report.md`
+
+#### 初始化 (Phase 0 开始前)
+```
+创建文件，写入:
+# {app} 逆向工作报告
+> 目标: {package} v{version} | 平台: Android {arch} | 时间: {date}
+```
+
+#### 追加规则
+每个 Phase 结束时追加一章，记录：执行动作（工具/方法列表）→ 发现（关键数据）→ 问题（如有）。
+
+| 里程碑 | 追加内容 |
+|--------|---------|
+| Phase 0 完成 | packer 类型+证据、SDK 清单、API 域名、签名参数格式 |
+| Phase 0.5 完成 | 注入方案（frida 版本/兼容性判断）、CA 证书状态 |
+| Phase 1 完成 | 凭据来源（token/uid/device-id 来源和值） |
+| Phase 2 完成 | 捕获流量数、端点清单、签名参数格式、冷启动 header |
+| Phase 3 突破 | 签名算法+验证结果、加密算法+密钥来源、注入失败记录 |
+| Phase 4 完成 | 认证链步骤+验证状态、路径确认(A/B/C) |
+| Phase 5 完成 | 输出文件清单、最终状态总结 |
+
+**每次追加时直接追加到文件末尾，不覆盖已有内容。**
+
+#### Phase 5 收尾
+```
+1. 完善报告: 补充"遇到的问题与解决方案"章节 + "最终状态总结"
+2. 提示用户:
+   "📋 完整报告: projects/{app}/workflow-report.md"
+   "📝 如有值得复用的案例，请确认是否写入案例库"
+   "🐛 如 Skill 本身有问题或改进点，请记录到 ISSUES.md"
+3. IF 用户确认 → 写入 kb/case_library/{app}_{date}.yaml
+```
+
 ## Input
 
 The user provides:
@@ -278,7 +314,8 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
     Save to `projects/{app_name}/config_scratch.json`.
     Use `state_save(project_dir, scratch={config_patch: <the above object>})` to persist.
 
-13. Save state, output summary with matched case hypotheses
+13. **Append to workflow-report.md:** packer 判定+证据, SDK 清单, API 域名候选, 签名参数格式(如有)
+14. Save state, output summary with matched case hypotheses
 
 **Output:** packer type, strategy decisions, domain candidates, key candidates, device fingerprint SDKs detected, third-party IM SDKs detected, session_bound_key_likely flag, matched cases with pre-loaded hypotheses, **config_scratch.json (meta + server.base_url + pipeline.messaging)**, **output_path (A/B_or_C)**
 
@@ -340,6 +377,9 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
 
 **Output:** device ready, frida server running (or hooks_disabled flag), CA cert installed
 
+14. **Append to workflow-report.md:** 注入方案(frida版本+兼容性判断), CA证书状态
+15. Save state
+
 ### Phase 0.5 Exit Criteria
 
 **必须满足 (MUST):**
@@ -381,6 +421,9 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
     For each match → write to config_scratch.server.default_headers (key=actual field name, value=extracted value)
     Load existing config_scratch from `projects/{app_name}/config_scratch.json`, merge, save.
     Do NOT overwrite existing non-empty values.
+
+12. **Append to workflow-report.md:** 凭据来源(token/uid/device-id来源和值), SDK配置(如有)
+13. Save state
 
 ### Phase 1 Exit Criteria
 
@@ -662,6 +705,9 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
     
     Save config_scratch.
 
+22. **Append to workflow-report.md:** 捕获流量数, 端点清单(数量+核心端点覆盖), 签名参数格式(字段+长度), 冷启动header(如有)
+23. Save state
+
 ### Phase 2 Exit Criteria
 
 **必须满足 (MUST):**
@@ -807,6 +853,9 @@ IF packer == "none" OR packer in ["爱加密", "Tencent Legu"]:
 
     Save config_scratch.
 
+N-1. **Append to workflow-report.md:** 签名算法+验证结果, 加密算法+密钥来源, 注入失败记录(每次失败:方式/原因/耗时)
+N. Save state
+
 ### Phase 3 Exit Criteria
 
 **必须满足 (MUST):**
@@ -897,6 +946,9 @@ IF packer == "none" OR packer in ["爱加密", "Tencent Legu"]:
        - 360加固 AND hooks_disabled AND H5 fallback failed → ABORT (Impossible)
 
     Save config_scratch.
+
+N-1. **Append to workflow-report.md:** 认证链步骤+验证状态, 路径确认(A/B/C), 非HTTP协议标记(如有)
+N. Save state
 
 ### Phase 4 Exit Criteria
 
@@ -1119,6 +1171,23 @@ Execution depends on `config_scratch._path` confirmed in Phase 4.
        5. 设备需保持常亮 + USB 连接
      ```
    - _unsupported warnings (if any)
+
+10. **Append to workflow-report.md:** 输出文件清单, 最终 Phase 状态表 (0~5 各Phase完成状态)
+
+11. **完善报告:** 补充「遇到的问题与解决方案」+「最终状态总结」章节
+
+12. **报告完成提示:**
+    ```
+    📋 完整报告: projects/{app}/workflow-report.md
+    📝 如有值得复用的案例，输入 "save case" 写入案例库
+    🐛 如 Skill 本身有问题或改进点，请记录到项目根目录 ISSUES.md
+    ```
+
+13. **IF 用户输入 "save case":**
+    - 从 workflow-report.md 结构化提取字段
+    - 写入 `~/.claude/reverse-skills/kb/case_library/{app}_{date}.yaml`
+    - 更新 `kb/case_library/index.json`
+    - 输出: "✅ 案例已入库，下次同类 App 自动匹配"
 
 ## Progress Reporting
 
