@@ -22,12 +22,14 @@
         "recommendation": "frida 16.x"
       },
       "android_12~14": {
-        "status": "known_issue",
-        "description": "APEX linker path (/apex/com.android.runtime/bin/linker64) causes frida-server injection failure. 'Java is not defined' or 'unable to locate Android dynamic linker'.",
-        "affected_versions": ["frida 17.x (all)", "frida 16.x (partial)"],
-        "recommendation": "hluda-server",
-        "fallback_chain": ["hluda-server", "frida-gadget", "LSPosed"],
-        "skip_direct_injection": true
+        "status": "version_sensitive",
+        "description": "frida 17.x broken on x86_64 Android 12+ (APEX linker). frida 16.x works (user verified on MuMu 12 + Magisk + Zygisk).",
+        "affected_versions": ["frida 17.x"],
+        "working_versions": ["frida 16.x"],
+        "recommendation": "frida 16.x",
+        "fallback_chain": ["frida 16.x", "hluda-server", "frida-gadget", "LSPosed"],
+        "skip_direct_injection": false,
+        "note": "Use frida 16.x (NOT 17.x) on x86_64 Android 12+. Also check SELinux: if Enforcing, try 'adb shell su -c setenforce 0' first."
       }
     },
     "x86": {

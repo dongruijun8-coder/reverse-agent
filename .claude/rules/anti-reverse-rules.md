@@ -3,7 +3,7 @@
 ## Packer Detection → Hook Strategy
 
 - IF libnesec.so EXISTS → skip_all_hooks=false; use hluda-server only (NOT frida-server); Magisk DenyList required; NO class enumeration/reflection/Object.keys/Java.cast; hook from app-layer down (Body.getData → Cipher.doFinal → Cipher.init)
-- IF libjiagu.so OR libjiagu_x86.so EXISTS → skip_all_hooks = true → go H5 static analysis
+- IF libjiagu.so OR libjiagu_x86.so EXISTS → try frida 16.x first (NOT 17.x); use setInterval polling (500ms) to wait for class loading (360 decrypts real dex at runtime); IF frida 16.x fails → fallback H5 static analysis
 - IF libshella-*.so OR libtup.so EXISTS → try frida_gadget first → fallback H5
 - IF libexec.so OR libexecmain.so EXISTS → try lsposed first (weak anti-xposed) → fallback frida
 - IF libDexHelper.so EXISTS → try frida_gadget → fallback H5

@@ -6,15 +6,16 @@ Battle-tested patterns from real reverse engineering sessions. Each template inc
 
 | Template | Safety | NIS | 360 | Purpose |
 |----------|--------|-----|-----|---------|
-| T1: Request Headers | Safe | Yes | No | Capture auth headers, user-agent |
-| T2: Body.getData | Safe | Yes | No | Response body decryption point |
-| T3: HttpClientImp.createCall | Safe | Yes | No | Request params + endpoint paths |
-| T4: Cipher.doFinal | Safe | Yes | No | Encryption algorithm detection |
-| T5: Cipher.init | Safe | Yes | No | Key + IV capture |
-| T6: Gson.toJson | Unstable | Caution | No | Serialization format |
-| T7: OkHttp newCall | Safe | Yes | No | Traffic indicator |
-| T8: SecretKeySpec init | Safe | Yes | No | Key material capture |
-| T9: Key Derivation Trace | Safe | Yes | No | Stack trace + derivation caller |
+| T1: Request Headers | Safe | Yes | 16.x | Capture auth headers, user-agent |
+| T2: Body.getData | Safe | Yes | 16.x | Response body decryption point |
+| T3: HttpClientImp.createCall | Safe | Yes | 16.x | Request params + endpoint paths |
+| T4: Cipher.doFinal | Safe | Yes | 16.x | Encryption algorithm detection |
+| T5: Cipher.init | Safe | Yes | 16.x | Key + IV capture |
+| T6: Gson.toJson | Unstable | Caution | 16.x | Serialization format |
+| T7: OkHttp newCall | Safe | Yes | 16.x | Traffic indicator |
+| T8: SecretKeySpec init | Safe | Yes | 16.x | Key material capture |
+| T9: Key Derivation Trace | Safe | Yes | 16.x | Stack trace + derivation caller |
+| T10: 360 Class Poll | Safe | N/A | **专用** | Wait for runtime dex decryption |
 
 ## Core Principle: App-Layer First, Not Bottom-Up
 
@@ -328,9 +329,14 @@ Java.perform(function() {
 7. T6 (Gson)           → serialization format
 ```
 
-### 360加固 — Skip All Hooks
+### 360加固 — frida 16.x + T10 Polling
 ```
-→ Skip to H5/WebView JS static analysis
+1. T10 (Class Poll)  → setInterval 等待类加载 (~500ms delay)
+2. T1 (Headers)      → 捕获 auth headers
+3. T3 (createCall)   → 捕获请求参数 + endpoint
+4. T4+T5 (Cipher)    → 算法 + key
+→ 仅 frida 16.x 可用 (17.x 在 x86_64 Android 12 上注入失败)
+→ 所有静态 hook 失败 → fallback H5/WebView JS static analysis
 ```
 
 ---
@@ -398,4 +404,68 @@ Java.perform(function() {
 4. Collect: devicetoken, clientsession, smdeviceid from T1 headers
 5. Collect: derived key from T9 output
 6. Collect: derivation caller from T9 stack trace
+```
+
+### T10: 360加固 Class Loading Poll
+
+**Purpose:** 360加固运行时解密真实 dex，类加载有延迟。`Java.use()` 在 VM 刚就绪时抛出 `ClassNotFoundException`。需要轮询等待。
+
+**Safety Level:** Safe (no dangerous operations)
+
+**Packer Compatibility:** 360加固 only (libjiagu.so)
+
+**Frida Version:** 16.x (17.x broken on x86_64 Android 12)
+
+**Template:**
+```javascript
+// T10: 360加固 — 等待运行时解密完成后再 hook
+var CHECK_INTERVAL = 500;  // 500ms polling
+var MAX_WAIT = 30000;      // 30s timeout
+var waited = 0;
+
+var interval = setInterval(function() {
+    Java.perform(function() {
+        try {
+            // Try to load the target class — replace with actual class name
+            var TargetClass = Java.use("com.example.TargetClass");
+            
+            // === Hook methods here ===
+            TargetClass.targetMethod.implementation = function() {
+                var result = this.targetMethod.apply(this, arguments);
+                console.log("[T10] Hooked: " + result);
+                return result;
+            };
+            
+            console.log("[T10] Class loaded after " + waited + "ms");
+            clearInterval(interval);
+        } catch(e) {
+            // Class not loaded yet — continue polling
+            waited += CHECK_INTERVAL;
+            if (waited >= MAX_WAIT) {
+                console.log("[T10] Timeout after " + waited + "ms — class never loaded");
+                clearInterval(interval);
+            }
+        }
+    });
+}, CHECK_INTERVAL);
+```
+
+**hifun 实战验证:**
+```
+目标类: com.hifun.sdk.HiFunHttpHelper
+加载延迟: ~500-1000ms (360解密 dex 耗时)
+Hook 成功: HiFunHttpHelper.sha1(), generateParamsSign(), HeaderInterceptor.intercept()
+```
+
+**已知问题:**
+- `Java.perform()` 中的 `Java.use()` 在 360 解密完成前失败
+- 不要尝试 `Java.enumerateLoadedClasses()` — 360 可能检测
+- 超时时间 30s 足够，360 解密通常 1-2s 内完成
+
+**Hook 推荐顺序 (360加固专用):**
+```
+1. T10 (Class Poll)  → 等待类加载
+2. T1 (Headers)      → 捕获 auth headers
+3. T3 (createCall)   → 捕获请求参数 + endpoint
+4. T4+T5 (Cipher)    → 算法 + key
 ```

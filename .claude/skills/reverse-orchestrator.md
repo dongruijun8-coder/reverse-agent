@@ -14,7 +14,7 @@ You are the master controller for reverse engineering a mobile app's HTTP API. Y
 ### 1. 渐进式尝试, 快速失败
 - 每条策略路径最多尝试 3 次, 然后降级
 - 不要在已知反模式上浪费时间 (查 `~/.claude/reverse-skills/kb/patterns/anti_patterns.md`)
-- 360 加固 = 放弃所有 Runtime Hook, 直奔 H5
+- 360 加固 = 优先 frida 16.x 动态 Hook (类延迟加载需 setInterval 轮询)，失败再走 H5
 
 ### 2. 先查知识库, 再动手
 - Phase 0 结束后立即查 `~/.claude/reverse-skills/kb/case_library/index.json` 找相似案例
@@ -699,13 +699,19 @@ IF packer == "网易易盾" (NIS):
   3c: Cross-validate hook + JS findings
 
 IF packer == "360加固" OR hooks_disabled:
-  3a: Static JS Analysis (from Phase 0 assets, if H5/WebView found)
-  3b: Traffic Differential Analysis — use captured requests to reverse sign algorithm
+  3a: Dynamic Hook FIRST (frida 16.x — NOT 17.x):
+      - 360加固可被 frida 16.5.9 绕过 (x86_64 Android 12 已验证)
+      - 关键: 360在运行时解密真实 dex，类加载有延迟 → 必须用 setInterval 轮询等待
+      - 模板: T10 (360 Class Loading Poll) — setInterval 500ms 轮询 Class.forName/Java.use
+      - Hook 目标: OkHttp Interceptor 实现类 (HiFunHttpHelper$HeaderInterceptor 等)
+      - IF frida 16.x 也失败 → 回退到 3b 静态路径
+  3b: Static JS Analysis (from Phase 0 assets, if H5/WebView found)
+  3c: Traffic Differential Analysis — use captured requests to reverse sign algorithm
       (given nonce/timestamp/sign from Phase 2, test patterns from sign_patterns.md)
-  3c: IF JS analysis yields nothing AND traffic analysis fails:
-      → PAUSE: "360加固 + 无H5 + 签名破解失败"
+  3d: IF all paths fail:
+      → PAUSE: "360加固 + 签名破解失败"
       → 展示 4 个选项给用户:
-        1. 换 ARM 设备 + hluda-server 重试动态 hook
+        1. 换 ARM 设备 + frida 16.x 重试动态 hook
         2. APK 重打包 (frida-gadget 注入) 重试
         3. 接受不完整配置 (手动 token 方式，输出路径 C)
         4. 放弃并归档案例 → 自动写入 case_library
