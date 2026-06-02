@@ -1,0 +1,57 @@
+{
+  "_description": "Waterfall injection strategy chain for Phase 3. Agent tries each in order. On failure, auto-advance to next. ALL exhausted → PAUSE.",
+  "strategies": [
+    {
+      "order": 1,
+      "name": "frida-server",
+      "condition": "abi == 'arm64-v8a' AND NOT (abi == 'x86_64' AND android >= 12)",
+      "action": "Push frida-server to /data/local/tmp, chmod 755, run as root, spawn/attach",
+      "test": "frida -U -n <package> -e 'Java.perform(()=>{console.log(\"ok\");})' — output contains 'ok'",
+      "failure_reason": "Java bridge broken (x86_64 Android 12+), or anti-frida detection"
+    },
+    {
+      "order": 2,
+      "name": "hluda-server",
+      "condition": "always",
+      "action": "Push hluda-server to /data/local/tmp/hluda-server, chmod 755, run as root, spawn/attach",
+      "test": "Same as frida-server. Key advantage: handles APEX linker on x86_64.",
+      "failure_reason": "hluda binary not available for this arch, or app detects modified frida"
+    },
+    {
+      "order": 3,
+      "name": "frida-gadget",
+      "condition": "can repackage APK",
+      "action": "Inject libfrida-gadget.so into APK lib/<arch>/, re-sign, install, launch. Or use: objection patchapk -s <apk>",
+      "test": "frida -H 127.0.0.1:27042 -n <app> — should connect and show Java available",
+      "failure_reason": "App detects repackaging (signature check), or gadget port blocked"
+    },
+    {
+      "order": 4,
+      "name": "LSPosed",
+      "condition": "Magisk + LSPosed-Zygisk installed",
+      "action": "Generate LSPosed hook module, install, enable for target package, reboot, launch",
+      "test": "Check LSPosed logs for hook activation: adb shell cat /data/adb/lspd/log/*.log | grep <package>",
+      "failure_reason": "LSPosed not installed, or app detects Xposed framework"
+    },
+    {
+      "order": 5,
+      "name": "abort-dynamic",
+      "condition": "always (last resort)",
+      "action": "PAUSE: present all failures + options (ARM device / APK repack / partial config / abandon)",
+      "test": "N/A — this is the terminal state",
+      "failure_reason": "All injection methods exhausted"
+    }
+  ],
+  "retry_policy": {
+    "max_retries_per_strategy": 3,
+    "require_variable_change": true,
+    "variables_to_change": ["frida_version", "spawn_vs_attach", "frida-server_path", "reboot_device"]
+  },
+  "platform_overrides": {
+    "x86_64_android_12+": {
+      "skip": ["frida-server"],
+      "start_from": "hluda-server",
+      "reason": "Known APEX linker incompatibility — see kb/compatibility.json"
+    }
+  }
+}

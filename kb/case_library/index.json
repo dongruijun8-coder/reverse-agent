@@ -1,6 +1,10 @@
 {
   "cases": [
     {
+      "id": "hifun_2026-06",
+      "file": "hifun_2026-06.yaml"
+    },
+    {
       "id": "mengyin_2026-05",
       "app": "梦音",
       "package": "com.qiyu.dream",

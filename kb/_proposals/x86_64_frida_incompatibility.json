@@ -1,0 +1,54 @@
+{
+  "id": "x86_64_frida_incompatibility",
+  "title": "Frida Java Bridge 在 x86_64 Android 12+ 上不可用",
+  "type": "correction",
+  "target": "anti_patterns.md",
+  "status": "confirmed",
+  "date": "2026-06-02",
+  "severity": "blocking",
+  "description": "frida-server (16.x~17.x) 在 x86_64 Android 12+ 上无法加载 Java bridge。根因是 Android 12 将动态链接器移至 APEX 路径 (/apex/com.android.runtime/bin/linker64)，frida-server 的注入逻辑在 x86_64 上未正确处理此路径。",
+  "affected_versions": ["frida 16.x (partial)", "frida 17.x (complete failure)"],
+  "affected_platforms": ["x86_64 Android 12+", "x86 Android 12+"],
+  "verified_not_affected": ["ARM64 all versions", "ARM all versions", "x86_64 Android 9~11"],
+  "evidence": [
+    {
+      "case": "hifun_2026-06",
+      "device": "MuMu 6 (Android 12, x86_64)",
+      "error": "Java is not defined / unable to locate Android dynamic linker",
+      "frida_version": "17.9.10",
+      "attempts": 8
+    },
+    {
+      "case": "mengyin_2026-05",
+      "device": "MuMu (Android 12, x86_64)",
+      "error": "Java bridge timeout (Java.available polling never returns)",
+      "frida_version": "17.9.10",
+      "attempts": 1
+    }
+  ],
+  "workarounds": [
+    {
+      "method": "hluda-server",
+      "reliability": "high",
+      "verified": true,
+      "note": "魔改 frida，在 x86_64 上正确处理 APEX linker。已在另一台 MuMu 上验证通过。"
+    },
+    {
+      "method": "frida-gadget (APK repack)",
+      "reliability": "high",
+      "verified": false,
+      "note": "不依赖 frida-server 注入机制，gadget 由 app 自身加载。需要 APK 重打包。"
+    },
+    {
+      "method": "LSPosed",
+      "reliability": "medium",
+      "verified": false,
+      "note": "Xposed-based，依赖 Magisk + Zygisk。app 可能检测 Xposed。"
+    }
+  ],
+  "integration": {
+    "rule_file": ".claude/rules/anti-reverse-rules.md",
+    "compatibility_file": "kb/compatibility.json",
+    "auto_action": "skip frida-server, start from hluda-server when x86_64 + Android 12+ detected"
+  }
+}

@@ -68,7 +68,78 @@ reverse crypto_sign_verify '{"sign_code": "...", "params": {...}, "expected": "A
 - 最终 config.json 必须通过 quality-rules.md 全部门禁
 - frida_script.js (RPC路径) 必须包含 pipeline 引用的所有 rpc_method
 
-### 7. 何时暂停 (L4) — 交互检查点
+### 7. Agent 行为护栏 (Guardrails) — 硬约束
+
+以下规则 **Agent 必须遵守**，不可自主决定绕过：
+
+#### 7a. 策略切换必须暂停
+当当前策略（注入方式/签名算法/加密模式）失败后:
+```
+Agent 必须:
+1. 输出结构化摘要: "已尝试 / 失败原因 / 可用备选"
+2. PAUSE — 等待用户从备选中选择
+3. 用户选择后 → 继续
+禁止: Agent 自主连续切换 2+ 种策略而不暂停
+```
+
+#### 7b. packer 判定必须人工确认
+`apk_detect_packer` 返回结果后:
+```
+Agent 必须:
+1. 展示证据摘要 (哪些 .so 文件 / classes.dex 字符匹配)
+2. 展示推论: packer 类型 → 策略路径 (Path A/B/C)
+3. PAUSE — "确认此判定？输入 yes 继续 / no 手动指定"
+禁止: 直接按 packer 结果进入后续 Phase 不做确认
+```
+
+#### 7c. 设备重启/系统修改必须暂停
+需要重启设备或修改系统分区的操作:
+```
+Agent 必须:
+1. 明确说明需要什么操作 (安装模块/修改分区/重启)
+2. 给出操作步骤
+3. PAUSE — 等待用户完成并确认
+禁止: 假设用户已经完成而跳过等待
+```
+
+#### 7d. 重试上限 + 强制冷却
+同一策略/方法的失败重试:
+```
+- 最多 3 次
+- 每次重试前必须调整至少一个变量 (版本/参数/环境)
+- 3 次全失败 → 强制 DEGRADE → PAUSE 等待用户决策
+- 禁止: 无变量调整的重复尝试 (浪费时间的无效循环)
+```
+
+#### 7e. Phase 跳转必须记录
+跳过某个 Phase 或步骤时:
+```
+Agent 必须:
+1. 在 workflow.json 记录: 跳过了什么 / 为什么 / 影响
+2. 下一 Phase 入口处检查前置 Phase 状态
+3. 如果前置 Phase 标记为 PARTIAL → 输出警告 → 询问是否继续
+```
+
+#### 7f. 先查知识库 (不可跳过)
+每个 Phase 开始前:
+```
+Agent 必须:
+1. Phase 0 后: 查 kb/case_library/index.json 匹配案例
+2. Phase 3 前: 查 kb/patterns/sign_patterns.md + crypto_patterns.md
+3. Phase 0.5 前: 查 kb/compatibility.json 检查设备兼容性
+禁止: 跳过知识库查询直接动手
+```
+
+#### 7g. 设备兼容性自动检测 (Phase 0.5)
+检测设备 ABI + Android 版本后:
+```
+1. 查询 kb/compatibility.json
+2. 命中 "known_issue" → 自动标记 skip_direct_injection → 跳推荐方案
+3. 输出: "设备 x86_64 + Android 12 → frida-server 已知不兼容 → 改用 hluda"
+禁止: 明知道已知问题还尝试
+```
+
+### 8. 何时暂停 (L4) — 交互检查点
 
 Agent 在以下场景暂停, 等待用户操作或输入:
 
@@ -211,6 +282,22 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
 
 **Output:** packer type, strategy decisions, domain candidates, key candidates, device fingerprint SDKs detected, third-party IM SDKs detected, session_bound_key_likely flag, matched cases with pre-loaded hypotheses, **config_scratch.json (meta + server.base_url + pipeline.messaging)**, **output_path (A/B_or_C)**
 
+### Phase 0 Exit Criteria
+
+**必须满足 (MUST):**
+- [ ] `apk_detect_packer` 执行完成，判定经用户确认
+- [ ] AndroidManifest 解析成功 (package/versionName/versionCode/权限 至少其一)
+- [ ] 至少 1 个候选 API 域名
+- [ ] 设备指纹 SDK 检查完成 (有/无标记)
+- [ ] packer 判定写入 workflow.json，策略路径已确定
+
+**加分项 (NICE_TO_HAVE):**
+- [ ] `apk_string_search` 返回 ≥5 个域名候选
+- [ ] 匹配到至少 1 个历史案例 (pipeline_match_case)
+- [ ] Decompile 成功 (packer=none 时)
+
+**不满足 MUST → 标记 PHASE_0=PARTIAL → 继续 Phase 0.5，但 Phase 1 入口处警告**
+
 ### Phase 0.5: Environment Preparation [NEW]
 
 **Goal:** Prepare device environment based on packer detection results. Bypass emulator detection and root detection BEFORE installing the app.
@@ -253,6 +340,21 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
 
 **Output:** device ready, frida server running (or hooks_disabled flag), CA cert installed
 
+### Phase 0.5 Exit Criteria
+
+**必须满足 (MUST):**
+- [ ] 设备已连接且 adb root 可用
+- [ ] CA 证书已安装到系统信任区 (or MoveCertificate 方案)
+- [ ] 兼容性矩阵已查询 (kb/compatibility.json)，已知问题已标记
+- [ ] 注入方案已确定 (frida-server / hluda / gadget / LSPosed / skip)
+
+**加分项 (NICE_TO_HAVE):**
+- [ ] Frida/hluda server 启动并已验证 (ps | grep 确认)
+- [ ] Magisk DenyList 已配置 (如有加固)
+- [ ] SSL pinning 状态已确认
+
+**不满足 MUST → 标记 PHASE_0.5=PARTIAL → 继续 Phase 1，但 Phase 3 入口处警告**
+
 ### Phase 1: App Install + Database Exploration
 
 **Goal:** Install app with bypasses active, launch, pull databases, extract credentials
@@ -279,6 +381,20 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
     For each match → write to config_scratch.server.default_headers (key=actual field name, value=extracted value)
     Load existing config_scratch from `projects/{app_name}/config_scratch.json`, merge, save.
     Do NOT overwrite existing non-empty values.
+
+### Phase 1 Exit Criteria
+
+**必须满足 (MUST):**
+- [ ] 至少 1 个凭据来源已检查 (SharedPrefs / MMKV / SQLite)
+- [ ] access_token 或等效 bearer token 已提取
+- [ ] uid/userid 已提取
+
+**加分项 (NICE_TO_HAVE):**
+- [ ] 多个凭据来源交叉验证
+- [ ] 设备指纹相关字段已识别 (devicetoken/clientsession 相关)
+- [ ] config_scratch.server.default_headers 已写入 ≥2 个字段
+
+**不满足 MUST → 标记 PHASE_1=PARTIAL → 继续 Phase 2 (仍可抓包)**
 
 ### Phase 2: Traffic Capture + SSL Bypass
 
@@ -546,9 +662,33 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
     
     Save config_scratch.
 
+### Phase 2 Exit Criteria
+
+**必须满足 (MUST):**
+- [ ] 至少 1 条到目标域名的 HTTPS 请求被捕获
+- [ ] 签名参数格式已确认 (nonce/timestamp/sign 等字段名和长度)
+- [ ] 至少 3 个不同的 API 端点路径已识别
+- [ ] SSL pinning 状态已确认 (有/无)
+
+**加分项 (NICE_TO_HAVE):**
+- [ ] UI 遍历清单 [1]-[9] 全部完成，端点发现报告已输出
+- [ ] 房间列表 (all_rooms) 端点已识别
+- [ ] 排行榜 (ranking) 端点已识别
+- [ ] 冷启动流量已捕获 (如 session_bound_key_likely=true)
+
+**不满足 MUST → 标记 PHASE_2=PARTIAL → 继续 Phase 3，但端点发现报告缺失项需在 Phase 4 补上**
+
 ### Phase 3: Algorithm Reverse Engineering
 
 **Goal:** Extract signature algorithm and encryption scheme. For packed apps: dynamic hook first, then static analysis.
+
+**Injection Strategy (if dynamic hook is needed):**
+- Read `kb/injection_strategies.json` for the ordered list of injection methods
+- Check `kb/compatibility.json` for device-specific known issues
+- Try strategies in waterfall order (frida-server → hluda → gadget → LSPosed → abort)
+- Each strategy failure → log reason → automatically advance to next
+- ALL strategies exhausted → PAUSE and present options
+- NEVER retry the same strategy without changing at least one variable
 
 **CRITICAL — Phase 3 execution order depends on packer:**
 
@@ -559,8 +699,16 @@ IF packer == "网易易盾" (NIS):
   3c: Cross-validate hook + JS findings
 
 IF packer == "360加固" OR hooks_disabled:
-  3a: Static JS Analysis ONLY (from Phase 0 assets)
-  3b: Compare captured encrypted request/response to infer patterns
+  3a: Static JS Analysis (from Phase 0 assets, if H5/WebView found)
+  3b: Traffic Differential Analysis — use captured requests to reverse sign algorithm
+      (given nonce/timestamp/sign from Phase 2, test patterns from sign_patterns.md)
+  3c: IF JS analysis yields nothing AND traffic analysis fails:
+      → PAUSE: "360加固 + 无H5 + 签名破解失败"
+      → 展示 4 个选项给用户:
+        1. 换 ARM 设备 + hluda-server 重试动态 hook
+        2. APK 重打包 (frida-gadget 注入) 重试
+        3. 接受不完整配置 (手动 token 方式，输出路径 C)
+        4. 放弃并归档案例 → 自动写入 case_library
 
 IF packer == "none" OR packer in ["爱加密", "Tencent Legu"]:
   3a: Static JS Analysis (primary)
@@ -653,6 +801,24 @@ IF packer == "none" OR packer in ["爱加密", "Tencent Legu"]:
 
     Save config_scratch.
 
+### Phase 3 Exit Criteria
+
+**必须满足 (MUST):**
+- [ ] 签名算法已验证 (crypto_sign_verify 返回 match) **OR** 注入全失败已归档为静态分析路径
+- [ ] 签名代码已生成 (sign.py 或 frida_script.js)
+- [ ] 加密算法已识别 **OR** plaintext 已确认
+
+**加分项 (NICE_TO_HAVE):**
+- [ ] 签名算法完全逆向 (无需 Frida)
+- [ ] 加密密钥已提取 (Cipher.init hook 成功)
+- [ ] 密钥派生链已追踪 (session-bound key 场景)
+
+**不满足 MUST → 标记 PHASE_3=BLOCKED → PAUSE → 给出 4 个选项:**
+1. 换 ARM 设备重试动态 hook
+2. APK 重打包 (frida-gadget) 重试
+3. 接受不完整配置 (手动 token，路径 C)
+4. 放弃并归档案例
+
 ### Phase 4: Auth Chain + Verification
 
 **Goal:** Orchestrate authentication flow and verify everything works. For session-bound apps, first establish device session (App/init), then authenticate.
@@ -725,6 +891,21 @@ IF packer == "none" OR packer in ["爱加密", "Tencent Legu"]:
        - 360加固 AND hooks_disabled AND H5 fallback failed → ABORT (Impossible)
 
     Save config_scratch.
+
+### Phase 4 Exit Criteria
+
+**必须满足 (MUST):**
+- [ ] 认证链至少 1 步已验证通过 (返回 200 + 有效数据)
+- [ ] token/uid 提取成功
+- [ ] _path 已最终确认 (A/B/C)
+- [ ] 360加固 + hooks_disabled + H5失败 → 已 ABORT (不可能完成)
+
+**加分项 (NICE_TO_HAVE):**
+- [ ] 全认证链串联通过 (token refresh, device register, login)
+- [ ] 所有 endpoint 已验证可访问
+- [ ] 非 HTTP 协议已标记 (RongCloud/TencentIM)
+
+**不满足 MUST → 标记 PHASE_4=PARTIAL → 进入 Phase 5 生成不完整配置**
 
 ### Phase 5: Generate Config Output
 

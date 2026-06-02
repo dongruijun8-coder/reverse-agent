@@ -38,54 +38,94 @@ def apk_unpack(apk_path: str, output_dir: str) -> dict:
 
 
 def apk_detect_packer(unpacked_dir: str) -> dict:
-    """Detect APK packer by checking for known .so files in lib/ directory."""
-    lib_dir = Path(unpacked_dir) / "lib"
-    if not lib_dir.exists():
-        return {"packer": "unknown", "evidence": [], "confidence": 0}
+    """Detect APK packer by checking for known .so files in lib/ AND assets/ directories.
 
-    # Walk all .so files under lib/
+    Some packers (e.g. 360加固) place their .so files in assets/ rather than lib/
+    to evade detection. This function scans both locations.
+    Also checks classes.dex for shell class strings (StubApp, DtcLoader).
+    """
+    # Collect .so files from both lib/ and assets/
     so_files = []
-    for root, dirs, files in os.walk(lib_dir):
-        for f in files:
-            if f.endswith('.so'):
-                so_files.append(f)
+    for search_dir_name in ["lib", "assets"]:
+        search_dir = Path(unpacked_dir) / search_dir_name
+        if search_dir.exists():
+            for root, dirs, files in os.walk(search_dir):
+                for f in files:
+                    if f.endswith('.so'):
+                        so_files.append(f)
 
     evidence = []
     packer = "none"
     extra_flags = []
+    scan_sources = []
 
     # Check in order of specificity (strongest/most specific first)
     if any('libjiagu' in f for f in so_files):
         packer = "360加固"
         evidence = [f for f in so_files if 'libjiagu' in f]
+        scan_sources.append("so_files")
     elif any('libnesec' in f for f in so_files):
         packer = "网易易盾"
         evidence = [f for f in so_files if 'libnesec' in f]
+        scan_sources.append("so_files")
     elif any('libshella' in f for f in so_files):
         packer = "Tencent Legu"
         evidence = [f for f in so_files if 'libshella' in f or 'libtup' in f]
+        scan_sources.append("so_files")
     elif any('libDexHelper' in f for f in so_files):
         packer = "梆梆加固"
         evidence = [f for f in so_files if 'libDexHelper' in f]
+        scan_sources.append("so_files")
     elif any('libexec' in f for f in so_files):
         packer = "爱加密"
         evidence = [f for f in so_files if 'libexec' in f]
+        scan_sources.append("so_files")
     elif any('libijmdata' in f for f in so_files):
         packer = "爱加密(legacy)"
         evidence = [f for f in so_files if 'libijmdata' in f]
+        scan_sources.append("so_files")
+
+    # Deep check: search classes.dex for packer shell class strings
+    # (catches packers that hide .so in assets/ with no identifiable filename)
+    if packer == "none":
+        dex_path = Path(unpacked_dir) / "classes.dex"
+        if dex_path.exists():
+            try:
+                # Read as binary, search for ASCII/UTF-8 strings
+                content = dex_path.read_bytes()
+                shell_markers = {
+                    "libjiagu": "360加固",
+                    "StubApp": "360加固",
+                    "DtcLoader": "360加固",
+                    "libshella": "Tencent Legu",
+                    "libDexHelper": "梆梆加固",
+                    "libnesec": "网易易盾",
+                }
+                for marker, name in shell_markers.items():
+                    if marker.encode('utf-8') in content or marker.encode('ascii') in content:
+                        packer = name
+                        evidence.append(f"classes.dex contains '{marker}'")
+                        scan_sources.append("classes.dex_strings")
+                        break
+            except Exception:
+                pass  # Binary read failed — skip deep check
 
     # Check for emulator detector (separate from packer — can coexist)
     emu_detect = [f for f in so_files if 'libemulatordetector' in f]
     if emu_detect:
         extra_flags.append("emulator_detection")
 
-    return {
+    result = {
         "packer": packer,
         "evidence": evidence,
         "confidence": 90 if evidence else 50,
         "total_so_files": len(so_files),
-        "flags": extra_flags if extra_flags else None,
+        "scan_sources": scan_sources if scan_sources else ["lib", "assets"],
     }
+    if extra_flags:
+        result["flags"] = extra_flags
+
+    return result
 
 
 def apk_decompile(apk_path: str, output_dir: str, threads: int = 4) -> dict:

@@ -1,0 +1,71 @@
+id: hifun_2026-06
+app: hifun
+package: chat.hifun.android
+version: 1.44.0
+date: 2026-06-01
+duration_hours: 6
+result: blocked
+tags:
+  category: 社交娱乐
+  packer: 360加固
+  sign: SHA-1_40hex_unknown
+  crypto: unknown
+  auth: token_session
+  ssl_bypass: system_proxy
+similarity_keys:
+  - libjiagu.so
+  - SHA-1
+  - nonce
+  - access_key
+  - Fk-Channel
+  - hifunclub
+  - ucoofun
+  - TencentIM
+  - libImSDK.so
+stats:
+  endpoints_found: 16
+  frida_attempts: 8
+  frida_success: false
+  h5_fallback_used: false
+  sign_verified: false
+  total_api_calls_made: 0
+reusable:
+  sign_algorithm: NOT_CRACKED
+  sign_initial_key: null
+  sign_key_source: null
+  sign_excluded_params: []
+  sign_format:
+    params: [nonce, timestamp, access_key, Fk-Channel, sign]
+    nonce_len: 30
+    sign_len: 40
+    sign_algo_hint: SHA-1
+    access_key_format: MD5
+  crypto_algorithm: unknown
+  crypto_known_key: null
+  crypto_key_source: null
+  auth_pattern: token_session
+  auth_chain:
+  - step: 1
+    action: extract access_token from SharedPreferences
+  - step: 2
+    action: all requests carry access-token header
+  credential_sources:
+    access_token: SharedPreferences user_info.xml
+    uid: SharedPreferences user_info.xml
+    device_id: SharedPreferences
+  hook_strategy: blocked (360加固 + x86_64 frida incompatible)
+  notes: >
+    360加固 — libjiagu.so 在 assets/ 中，classes.dex 为壳类。apk_detect_packer 误判为 none（已修复）。
+    x86_64 Android 12 (MuMu) — frida-server Java bridge 不可用（APEX linker 问题）。
+    尝试了 8 种注入方式全部失败：frida-server spawn/attach、LD_PRELOAD gadget、ZygiskFrida、native hook。
+    签名格式已确认（nonce/sign/access_key），但算法未破解（50+种模式测试失败）。
+    需要换 ARM 设备 或 APK 重打包 frida-gadget 继续。
+blocked_reason: >
+  1. 360加固 → 无法静态分析 (DexGuard 字符串加密 + libjiagu.so 运行时解密)
+  2. x86_64 Android 12 → frida-server Java bridge 不可用
+  3. 无 H5/WebView 内容 → JS 静态分析不可用
+  4. 流量差分分析 → 50+种模式测试失败 (secret key 未知)
+next_steps:
+- option_1: 换 ARM64 真机 + hluda-server 动态 hook
+- option_2: APK 重打包注入 frida-gadget
+- option_3: 接受不完整配置 (手动 token，路径 C)

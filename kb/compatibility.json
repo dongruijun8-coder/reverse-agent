@@ -1,0 +1,99 @@
+{
+  "_description": "Device compatibility matrix for auto-decision in Phase 0.5. Query by device ABI + Android version to determine which tools work.",
+  "frida_java_bridge": {
+    "arm64-v8a": {
+      "android_9~14": {
+        "status": "supported",
+        "frida_versions": ["16.5.0", "17.9.10"],
+        "recommendation": "frida-server"
+      }
+    },
+    "armeabi-v7a": {
+      "android_9~11": {
+        "status": "supported",
+        "frida_versions": ["16.5.0", "17.9.10"],
+        "recommendation": "frida-server"
+      }
+    },
+    "x86_64": {
+      "android_9~11": {
+        "status": "supported",
+        "frida_versions": ["16.5.0"],
+        "recommendation": "frida 16.x"
+      },
+      "android_12~14": {
+        "status": "known_issue",
+        "description": "APEX linker path (/apex/com.android.runtime/bin/linker64) causes frida-server injection failure. 'Java is not defined' or 'unable to locate Android dynamic linker'.",
+        "affected_versions": ["frida 17.x (all)", "frida 16.x (partial)"],
+        "recommendation": "hluda-server",
+        "fallback_chain": ["hluda-server", "frida-gadget", "LSPosed"],
+        "skip_direct_injection": true
+      }
+    },
+    "x86": {
+      "android_9~11": {
+        "status": "supported",
+        "frida_versions": ["16.5.0"],
+        "recommendation": "frida 16.x"
+      },
+      "android_12~14": {
+        "status": "known_issue",
+        "description": "Same APEX linker issue as x86_64 on Android 12+.",
+        "recommendation": "hluda-server",
+        "skip_direct_injection": true
+      }
+    }
+  },
+  "emulators": {
+    "MuMu": {
+      "versions": ["6", "12"],
+      "abi": "x86_64",
+      "android": "12",
+      "adb_port": 7555,
+      "notes": "MuMu 12 uses x86_64 Android 12. frida-server 17.x is broken here. Use hluda-server or frida-gadget.",
+      "verified_working": ["hluda-server"]
+    },
+    "LDPlayer": {
+      "versions": ["9"],
+      "abi": "x86_64",
+      "android": "9",
+      "adb_port": 5555,
+      "notes": "LDPlayer 9 uses Android 9. frida 16.x works, frida 17.x may have issues.",
+      "verified_working": ["frida 16.x", "hluda-server"]
+    },
+    "AVD_Google": {
+      "versions": ["any"],
+      "abi": "x86_64",
+      "android": "any",
+      "notes": "Google's official AVD images have proper linker setup. frida 17.x works.",
+      "verified_working": ["frida-server", "frida-gadget"]
+    }
+  },
+  "injection_methods": {
+    "frida-server": {
+      "requires": ["abi not in known_issue", "root or adb root"],
+      "pros": ["simple setup", "standard tooling"],
+      "cons": ["detectable by anti-frida", "broken on x86_64 Android 12+"]
+    },
+    "hluda-server": {
+      "requires": ["root or adb root"],
+      "pros": ["anti-detection built-in", "handles APEX linker on x86_64", "verified on MuMu"],
+      "cons": ["separate binary needed", "not in official frida releases"]
+    },
+    "frida-gadget": {
+      "requires": ["can modify and re-sign APK"],
+      "pros": ["no frida-server needed on device", "harder to detect than frida-server", "works on x86_64 Android 12+"],
+      "cons": ["requires APK repackaging", "modifies the target app", "re-signing may break some apps"]
+    },
+    "LSPosed": {
+      "requires": ["Magisk", "LSPosed-Zygisk module", "reboot"],
+      "pros": ["app-level injection", "bypasses some anti-frida checks"],
+      "cons": ["requires reboot", "app may detect Xposed framework", "complex setup"]
+    },
+    "ZygiskFrida": {
+      "requires": ["Magisk", "Zygisk enabled", "reboot"],
+      "pros": ["system-wide injection", "no per-app setup"],
+      "cons": ["unstable on some ROMs", "requires reboot", "may not inject on MuMu"]
+    }
+  }
+}
