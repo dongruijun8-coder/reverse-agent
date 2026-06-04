@@ -7,7 +7,7 @@
   "properties": {
     "meta": {
       "type": "object",
-      "required": ["app_name", "version", "platform", "config_schema"],
+      "required": ["app_name", "package", "version", "config_schema"],
       "properties": {
         "app_name": {"type": "string", "minLength": 1},
         "version": {"type": "string"},
