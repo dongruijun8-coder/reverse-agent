@@ -221,6 +221,20 @@ Before starting any work:
 
 **Resume flow:** User says "resume <app_name>" → Agent calls `state_get_resume_plan(project_dir)` → reads resume_phase → continues from that phase. All prior phase artifacts (api_spec fragments, extracted keys, hook scripts) are preserved in project_dir.
 
+**Session 恢复 — 端点回归检查 (Resume Regression):**
+```
+Session 恢复/重新开始时, 必须先验证之前已确认的端点是否仍然可用:
+
+for each endpoint in config_scratch with _verified=true:
+  curl → ret==1 ?
+    pass → 保持 _verified=true
+    FAIL → 标记 _verified=false → 记录变更 (如: 服务器加 /api/ 前缀)
+    
+全部通过 → 继续
+任一失败 → PAUSE: "先前验证的端点 {path} 已失效。可能服务端迁移/API变更。"
+→ WeFun 教训: /app/im/v1/conversation/send 昨天通, 今天 404 (服务器加 /api/)
+```
+
 ## Phase Execution
 
 Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
@@ -449,7 +463,22 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
    → 理由: mitmproxy 只能抓代理流量, WebSocket/JSBridge/非代理HTTP 全漏
    → WeFun 教训: mitmproxy 抓不到 recommend_app/app/v1/roomlist, OkHttp hook 5分钟就找到
 
-2. 端点枚举 Checklist (Frida hook 之后立即执行):
+2. 数据捕获升级链 (L1→L2→L3, 不准跳层):
+   ```
+   L1 — mitmproxy (HTTP/S 明文)  ← 默认, 覆盖90%
+     失败条件: 证书固定 / 非代理HTTP / 响应加密
+     ↓ 失败 → 记录原因 → 升级
+   L2 — Frida OkHttp Hook (T11)  ← 全量URL, 覆盖99%
+     失败条件: app检测Frida / 多进程 / crash
+     ↓ 失败 → 记录原因 → 升级
+   L3 — Frida Zygisk (系统级注入) ← 最后手段
+     失败 → PAUSE → 用户决策
+   
+   禁止: 跳过 L1 直接用 L2 → 浪费 mitmproxy 简单方案
+   禁止: skip L2 直接用 L3 → Frida Zygisk 需要 Magisk+重启
+   ```
+
+3. 端点枚举 Checklist (Frida hook 之后立即执行):
    a. 收集所有 [OKHTTP] URL → 去重 → 按路径分组
    b. 识别候选端点: path 含 room/list/home/rank/search/user/im
    c. curl + token 逐个测试 → 确认响应数据格式
@@ -750,6 +779,51 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
 
 **Goal:** Extract signature algorithm and encryption scheme. For packed apps: dynamic hook first, then static analysis.
 
+**Step 0a — 参数三态对照实验 (MUST DO FIRST):**
+```
+发现 sign/token/h_ts/x-sign 等疑似签名/认证参数时,
+必须先跑三态对照实验, 不能直接开始逆向:
+
+实验 1: OMIT — 请求中不带该参数
+  → ret=1 (正常返回) → 参数可省略 → 标记 _required=false → 跳过逆向!
+实验 2: GARBAGE — 填随机值 (如 sign="test123")
+  → ret=1 → 服务端不验证 → 标记 _validated=false → 跳过逆向!
+  → ret=4004/签名错误 → 参数被服务端验证 → 继续实验 3
+实验 3: VALID — 用 App 生成的合法值
+  → ret=1 → 确认参数格式 → 需要破解生成算法
+
+实验结果写入 workflow.json:
+{
+  "sign": {
+    "_required": false,
+    "_validated": false,
+    "_note": "omit=ret1, garbage=ret1 — 服务端不验证, 可跳过"
+  }
+}
+
+WeFun 教训: sign 参数服务端不验证, 花 85min 猜公式完全浪费。
+```
+
+**Step 0b — 错误诊断优先级:**
+```
+收到 ret!=1 时, 按此顺序排查, 不能直接跳到 sign/auth:
+
+1. msg 字面意思?
+   "发送失败"/"用户不存在"/"房间已关闭" → 业务错误 → 非技术问题
+   重试: 换有效参数 (真实用户ID/真实房间ID)
+
+2. 缺必填字段?
+   对照已验证的 endpoint schema → 补全 body/query 字段
+
+3. 参数值不当?
+   user_id=999999(无效) → 换从 room_users 取的真实值
+
+4. 才考虑: auth token 过期 / sign 错误 / header 缺失
+   (前面 3 步都排除了才到这一步)
+
+WeFun 教训: ret=-2002 "发送失败" → 实际是 user_id 无效, 不是 sign 错误。
+```
+
 **CRITICAL — Phase 3 Strategy (Verify-first, not Reverse-first):**
 ```
 1. 先验证端点再逆向算法:
@@ -1012,6 +1086,15 @@ N. Save state
 - [ ] 非 HTTP 协议已标记 (RongCloud/TencentIM)
 
 **不满足 MUST → 标记 PHASE_4=PARTIAL → 进入 Phase 5 生成不完整配置**
+
+### 阶段门禁 (Stage Gate)
+
+**进入 Phase 5 (闭环) 前必须满足:**
+- [ ] 所有核心端点 (all_rooms / ranking / login) `_verified=true`
+- [ ] 配置中不存在 `_verified=false` 的端点
+- [ ] 缺端点 → 拒绝进闭环 → 退回对应 Phase 补完
+- [ ] 所有参数完成三态实验 (`_required` + `_validated` 字段已填写)
+- [ ] Script 从 config 读参数, 不硬编码 → 零外部依赖
 
 ### Phase 5: Generate Config Output
 
