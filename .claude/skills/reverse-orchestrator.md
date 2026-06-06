@@ -441,7 +441,29 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
 
 ### Phase 2: Traffic Capture + SSL Bypass
 
-**Goal:** Capture HTTP traffic, bypass SSL pinning if needed. CRITICAL: capture BOTH cold start (App/init, device registration) AND warm (logged-in) traffic.
+**Goal:** Discover ALL API endpoints, capture traffic patterns, identify auth methods. Use OkHttp Hook (T11) as PRIMARY channel, mitmproxy as supplement.
+
+**CRITICAL — Phase 2 Strategy:**
+```
+1. Frida OkHttp URL Hook (T11) FIRST — 全量记录, 不过滤
+   → 理由: mitmproxy 只能抓代理流量, WebSocket/JSBridge/非代理HTTP 全漏
+   → WeFun 教训: mitmproxy 抓不到 recommend_app/app/v1/roomlist, OkHttp hook 5分钟就找到
+
+2. 端点枚举 Checklist (Frida hook 之后立即执行):
+   a. 收集所有 [OKHTTP] URL → 去重 → 按路径分组
+   b. 识别候选端点: path 含 room/list/home/rank/search/user/im
+   c. curl + token 逐个测试 → 确认响应数据格式
+   d. 区分"端点错误"(404/4xx) vs "权限不足"(200+空数据)
+   → WeFun 教训: ranking 返回空是账号限制, 不是端点错误
+
+3. mitmproxy 作为补充 — 捕获 headers/cookies/冷启动参数
+   → 部分流量可能不走代理, 不要假设 mitmproxy 抓到全部
+
+4. 双认证检测:
+   - 检查请求参数中是否同时存在 sign 和 h_sn（或其他第二签名参数）
+   - IF 存在两个签名参数 → 标记双认证体系 → Phase 3 分别处理
+   - WeFun: Native API 用 sign(不校验), H5 API 用 h_sn(严格校验)
+```
 
 **Pre-flight Checks (execute BEFORE any capture):**
 
@@ -727,6 +749,32 @@ Execute phases 0, 0.5, 1, 2, 3, 4, 5 in order. For each phase:
 ### Phase 3: Algorithm Reverse Engineering
 
 **Goal:** Extract signature algorithm and encryption scheme. For packed apps: dynamic hook first, then static analysis.
+
+**CRITICAL — Phase 3 Strategy (Verify-first, not Reverse-first):**
+```
+1. 先验证端点再逆向算法:
+   - Phase 2 发现的端点 → curl + token 直接测试
+   - 能通(200+数据) → 此端点不需要逆向 → 跳过
+   - 通不了(签名错误/加密) → 才是 Phase 3 目标
+   → WeFun 教训: Native API 不需要 sign, 花 1.5h 逆向 h_sn 完全浪费
+
+2. 分级 Hook 策略 (从安全到危险):
+   L1 — OkHttp URL (T11): 100%安全, 先验证端点可达性
+   L2 — 请求/响应体 (T1+T2): 安全, 捕获数据格式
+   L3 — 加密库 (T4+T5): 危险, crash 风险高, 最后手段
+   → 禁止从 L3 开始! 禁止 hook HashMap/StringBuilder/MessageDigest 作为第一步!
+
+3. 双认证体系处理:
+   - IF Phase 2 检测到双认证 (sign + h_sn):
+     a. 先破解不需要的一个 (通常是 Native sign, 不严格校验)
+     b. 验证核心端点 (房间列表/IM) 可访问
+     c. 再决定是否需要破解第二个 (H5 h_sn)
+   - 如果 sign 不校验 → 直接跳过, 不要浪费时间去破解
+
+4. 账号限制 vs 端点错误区分:
+   - curl 返回 200 + 空数据 → 可能是账号限制(非技术问题) → 不要继续逆向
+   - curl 返回 4xx/签名错误 → 需要逆向
+```
 
 **Injection Strategy (if dynamic hook is needed):**
 - Read `kb/injection_strategies.json` for the ordered list of injection methods

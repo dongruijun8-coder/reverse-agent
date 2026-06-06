@@ -16,6 +16,9 @@ Battle-tested patterns from real reverse engineering sessions. Each template inc
 | T8: SecretKeySpec init | Safe | Yes | 16.x | Key material capture |
 | T9: Key Derivation Trace | Safe | Yes | 16.x | Stack trace + derivation caller |
 | T10: 360 Class Poll | Safe | N/A | **专用** | Wait for runtime dex decryption |
+| T11: OkHttp URL 全量 | Safe | All | 16.x | Phase 2 第一步: 全量记录 URL, 不过滤 |
+| T12: WebSocket Hook | Safe | All | 16.x | WS 消息捕获 (OkHttp+Java-WebSocket) |
+| T13: 反重载 Crash | Safe | All | 16.x | overload safety wrapper, 禁止高危方法 |
 
 ## Core Principle: App-Layer First, Not Bottom-Up
 
@@ -469,3 +472,135 @@ Hook 成功: HiFunHttpHelper.sha1(), generateParamsSign(), HeaderInterceptor.int
 3. T3 (createCall)   → 捕获请求参数 + endpoint
 4. T4+T5 (Cipher)    → 算法 + key
 ```
+
+---
+
+## T11: OkHttp URL 全量 Hook（端点发现专用）
+
+**Purpose:** Phase 2 第一步必用。记录所有 OkHttp 请求 URL，不过滤、不 crash。替代带 `sign=` 过滤的窄条件 Hook。
+
+**Safety Level:** Safe (no dangerous operations)
+
+**Packer Compatibility:** All (frida 16.x required for 360)
+
+**Template:**
+```javascript
+// T11: OkHttp URL 全量记录 — 不过滤，先全量再分析
+Java.perform(function() {
+  var RequestBuilder = Java.use("okhttp3.Request$Builder");
+  
+  // 安全获取重载 — 避免 "has more than one overload" crash
+  var buildMethod = RequestBuilder.build;
+  var buildOverloads = buildMethod.overloads;
+  
+  // Hook url(String) overload
+  try {
+    RequestBuilder.url.overload('java.lang.String').implementation = function(url) {
+      console.log("[OKHTTP] " + url.toString());
+      return this.url(url);
+    };
+  } catch(e) {
+    console.log("[T11] url(String) hook failed: " + e);
+    // Fallback: hook build() instead
+    RequestBuilder.build.implementation = function() {
+      var req = this.build();
+      try {
+        var url = req.url().toString();
+        console.log("[OKHTTP] " + url);
+      } catch(e2) {}
+      return req;
+    };
+  }
+});
+```
+
+**使用方式:**
+```
+1. 注入 T11 → 启动 App → 操作 App 触发网络请求
+2. 收集所有 [OKHTTP] 日志 → 去重 → 按路径分组
+3. 确认 endpoint 后再决定是否加签名/加密 hook
+```
+
+**WeFun 教训:** 初始 Hook 只过滤 `sign=` → Native API 没有 sign 参数 → 全漏。改为全量记录 → 5 分钟找到 `recommend_app/app/v1/roomlist`。
+
+---
+
+## T12: WebSocket Hook 模板
+
+**Purpose:** 捕获 OkHttp WebSocket + Java-WebSocket 通信。混合架构 App（Native + WebSocket）必用。
+
+**Safety Level:** Safe (only wraps callbacks, no class enumeration)
+
+**Template:**
+```javascript
+// T12: WebSocket Hook — OkHttp WS + Java-WebSocket
+Java.perform(function() {
+  // OkHttp WebSocket
+  try {
+    var OkHttpWS = Java.use("okhttp3.internal.ws.RealWebSocket");
+    OkHttpWS.send.implementation = function(text) {
+      console.log("[WS-OUT] " + text.toString());
+      return this.send(text);
+    };
+  } catch(e) {}
+
+  // Java-WebSocket (常用开源库)
+  try {
+    var WebSocketClient = Java.use("org.java_websocket.client.WebSocketClient");
+    WebSocketClient.onMessage.implementation = function(message) {
+      console.log("[WS-IN] " + message.toString());
+      this.onMessage(message);
+    };
+    WebSocketClient.send.implementation = function(text) {
+      console.log("[WS-OUT] " + text.toString());
+      this.send(text);
+    };
+  } catch(e) {}
+});
+```
+
+**注意:** WebSocket 数据量大，输出时可用 `send(text.substring(0, 200))` 截断。如果无输出 → App 可能不用 WebSocket，不要花时间继续排查。
+
+---
+
+## T13: 反方法重载 Crash 包装器
+
+**Purpose:** 所有 Java method hook 的标准安全包装。Frida `has more than one overload` 错误是最高频 crash 原因。
+
+**Template:**
+```javascript
+// T13: 安全 Hook 包装器 — 自动处理 overload
+function safeHook(className, methodName, argTypes, implementation) {
+  Java.perform(function() {
+    try {
+      var clazz = Java.use(className);
+      if (argTypes && argTypes.length > 0) {
+        clazz[methodName].overload.apply(clazz[methodName], argTypes)
+          .implementation = implementation;
+      } else {
+        clazz[methodName].implementation = implementation;
+      }
+    } catch(e) {
+      if (e.toString().indexOf("has more than one overload") > -1) {
+        console.log("[T13] " + className + "." + methodName + " has multiple overloads:");
+        var clazz = Java.use(className);
+        clazz[methodName].overloads.forEach(function(overload) {
+          console.log("  overload: " + overload.argumentTypes);
+        });
+      } else {
+        console.log("[T13] Hook failed: " + e);
+      }
+    }
+  });
+}
+
+// 使用示例:
+// safeHook("okhttp3.Request$Builder", "url", ["java.lang.String"], function(url) { ... });
+// safeHook("java.util.HashMap", "put", ["java.lang.Object", "java.lang.Object"], function(k, v) { ... });
+```
+
+**禁止 Hook 的方法（会 crash 大多数 App）:**
+- `HashMap.put` — 调用频率极高，stack overflow
+- `StringBuilder.append` — 调用频率极高
+- `MessageDigest.digest` — 如果不处理 overloads
+- 任何 `java.lang.*` 高频方法

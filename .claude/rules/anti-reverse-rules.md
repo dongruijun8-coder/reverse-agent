@@ -211,3 +211,80 @@ Hook strategy order:
 - IF APK contains `libhyphenate*` .so files → 环信 IM → requires HuanXin SDK
 - Non-HTTP protocols → flag in api_spec.json as `protocol: "rongcloud_tcp"` etc.
 - Do NOT attempt to send IM messages via HTTP — will fail silently
+
+## Frida Anti-Detection Checklist
+
+App 可能检测到 frida-server 并 kill 进程。遇到 "app 启动后瞬间闪退" 或 "frida attach 后 app 立即死亡":
+
+### Detection Points
+
+| 检测点 | 现象 | 解决方案 |
+|--------|------|---------|
+| frida-server 进程名 | `ps \| grep frida` 可见 | 重命名 frida-server 为普通进程名 |
+| 默认端口 27042 | `frida-server -l 0.0.0.0:27042` 可被端口扫描 | 换端口: `frida-server -l 127.0.0.1:12345` |
+| D-Bus 通信 | frida-agent 通过 D-Bus 与 server 通信 | Zygisk Frida (Magisk 模块, 进程级注入) |
+| /proc/self/maps 检查 | app 检查自身 maps 是否含 frida-agent | Zygisk Frida 或 hluda-server |
+| ptrace 检测 | app 检查自身是否被 ptrace | hluda-server 自带反检测 |
+
+### Diagnostic Flow
+
+```
+App 启动后闪退 / frida attach 后死亡:
+│
+├─ 1. 检查 frida-server 进程:
+│   adb shell "ps | grep frida"
+│   → 进程可见 → app 可能检测进程名
+│   → 重命名: adb shell "su -c 'mv /data/local/tmp/frida-server /data/local/tmp/ns'"
+│
+├─ 2. 检查端口:
+│   adb shell "netstat -an | grep 27042"
+│   → 端口开放 → 换端口: frida-server -l 127.0.0.1:27043
+│
+├─ 3. 尝试 Zygisk Frida:
+│   安装 Zygisk Frida Magisk 模块 → 重启
+│   → 优势: 无独立进程/无开放端口, 更难检测
+│   → 注意: Zygisk Frida 下进程名可能是 App 显示名 (如 "Wefun") 而非包名
+│
+├─ 4. 尝试 hluda-server:
+│   自带反检测, x86_64 兼容
+│   hluda-server -l 127.0.0.1:27042
+│
+└─ 5. 全部失败 → PAUSE, 询问用户是否有 Magisk + Zygisk 环境
+```
+
+## Frida Tools Compatibility
+
+| 版本组合 | 行为 | 说明 |
+|---------|------|------|
+| frida-tools 14.x + frida-server 16.x | CLI attach 可用, Python API 行为不同 | 推荐组合 |
+| frida-tools 14.x | **移除** `--no-pause` 参数 | `frida -U --no-pause` → 报错, 用 `frida -U -f` 替代 |
+| frida-tools 12.x + frida-server 16.x | 不兼容 | 版本必须匹配, client/server 版本差不能跨大版本 |
+| frida 17.x + x86_64 Android 12 | Java bridge 不可用 | 降级到 16.x |
+| Zygisk Frida + frida-server | 冲突 | 二选一, 不能同时运行 |
+
+### Windows + MSYS2 专用
+
+| 问题 | 解决 |
+|------|------|
+| `frida` CLI 不在 PATH | 用全路径: `/c/Users/.../Python314/Scripts/frida.exe` 或 `python -m frida_tools.repl` |
+| Python GBK 编码 crash (emoji/中文) | `sys.stdout.reconfigure(encoding='utf-8')` 或写文件而非控制台 |
+| MSYS2 路径自动转换 | 所有 adb 命令加 `MSYS_NO_PATHCONV=1` 前缀 |
+| mitmdump `-w` 覆盖 | 每次用带时间戳的文件名: `traffic_$(date +%s).flow` |
+
+## Native vs H5 UI Detection
+
+App 首页可能是 Native Android UI（RecyclerView/Fragment）或 H5 WebView。错误假设导致时间浪费:
+
+```
+Phase 0 判断首页类型:
+│
+├─ 检测 assets/ 目录:
+│   ├─ 有大量 .html/.js/.css 文件 → H5 可能性高
+│   ├─ 无 H5 文件 → 大概率 Native UI
+│   └─ 不确定 → Phase 2 用 T11 先观察请求来源
+│
+├─ Phase 2 Frida 验证:
+│   Hook WebViewClient.shouldOverrideUrlLoading → 有输出 → H5
+│   无输出 → Native UI → 停止 WebView hook, 走 OkHttp hook
+│
+└─ WeFun 教训: 首页是 Native UI, 花 3h hook WebView 全无输出
