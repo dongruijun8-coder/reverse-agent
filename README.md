@@ -51,9 +51,9 @@ Claude 自动执行 7 个 Phase:
   Phase 5:    生成 config.json (+ frida_script.js for RPC) → 质量门禁 → 案例归档
 
 输出:
-  全协议:     projects/<app>/<app>-config.json + runtime.json
-  Auth-only:  projects/<app>/<app>-config.json + frida_auth.js + runtime.json
-  Full RPC:   projects/<app>/<app>-config.json + hook_send_msg.js + runtime.json
+  全协议:     projects/<app>/<app>-config.json
+  Auth-only:  projects/<app>/<app>-config.json + frida_auth.js
+  Full RPC:   projects/<app>/<app>-config.json + hook_send_msg.js
 ```
 
 **断点恢复：** 会话中断后输入 `resume <app名>` 自动恢复，保留所有中间产物，端点回归检查防止静默失效。
@@ -143,9 +143,9 @@ CLI 入口
   kb/injection_strategies.json 注入策略响应式决策树
        │
 输出 — 三路径
-  全协议        → <app>-config.json + runtime.json
-  Auth-only RPC → <app>-config.json + frida_auth.js + runtime.json
-  Full RPC      → <app>-config.json + hook_send_msg.js + runtime.json
+  全协议        → <app>-config.json
+  Auth-only RPC → <app>-config.json + frida_auth.js
+  Full RPC      → <app>-config.json + hook_send_msg.js
 ```
 
 ### Skill vs MCP 工具

@@ -27,13 +27,7 @@
 - frida_auth.js (Auth-only): login() 存在，返回 {token, uid}；额外返回 {encryption_key, encryption_iv}
 - 方法引用闭环: pipeline 中所有 frida-rpc 引用的 rpc_method 必须在 script rpc.exports 中存在
 
-## runtime.json Quality
-- JSON 语法有效
-- 6 个顶层字段: credentials, settings, data_sources, periods, genders, templates, device
-- credentials: 含 token(String) + uid(Number) 字段
-- device: 含 serial, app_package, script_name 字段
-
 ## Pre-commit Gate
-- 全协议: 所有结构校验通过 + runtime.json 存在 → Phase 5 SUCCESS
-- RPC: 结构校验 + script 存在 + 方法引用闭环 + runtime.json 存在 → Phase 5 SUCCESS
+- 全协议: 所有结构校验通过 → Phase 5 SUCCESS
+- RPC: 结构校验 + script 存在 + 方法引用闭环 → Phase 5 SUCCESS
 - 任何校验失败 → 反馈回路到对应 Phase

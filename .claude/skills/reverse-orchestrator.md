@@ -1127,19 +1127,6 @@ Execution depends on `config_scratch._path` confirmed in Phase 4.
    }
    ```
 
-3b. Generate runtime.json (separate file):
-   ```json
-   {
-     "credentials": {"token": "<extracted or empty>", "uid": "<extracted or 0>"},
-     "settings": {"send_interval": 3},
-     "data_sources": {<same as config.json runtime_config>},
-     "periods": {<same as config.json runtime_config>},
-     "genders": {<same as config.json runtime_config>},
-     "templates": ["{nick} 你好~"],
-     "device": {"serial": "", "app_package": "<manifest.package>", "script_name": "hook_send_msg.js"}
-   }
-   ```
-   Write to `projects/{app}/runtime.json`.
 
 4. Assemble final config.json:
    ```json
@@ -1305,25 +1292,23 @@ Execution depends on `config_scratch._path` confirmed in Phase 4.
    - `projects/{app_slug}/{app_slug}-config.json`
    - Path C: `projects/{app_slug}/hook_send_msg.js`
    - Path B: `projects/{app_slug}/frida_auth.js`
-   - All paths: `projects/{app_slug}/runtime.json`
 
 8. Validate (L1 offline):
    - config.json: all quality-rules.md rules pass
    - hook_send_msg.js: contains `rpc.exports` block with `sendText` function
    - hook_send_msg.js: `sendText(uid, text)` returns JSON string (JSON.stringify)
    - frida_auth.js (Path B): `login()` exists with `Java.perform` block
-   - runtime.json: 6 top-level fields present
    - Method closure: pipeline frida-rpc plugin's rpc_method exists in script rpc.exports
 
 9. Output summary:
-   - config.json path + hook_send_msg.js path + runtime.json path
+   - config.json path + hook_send_msg.js path
    - RPC mode: Auth-only | Full RPC
    - Deployment instructions:
      ```
      📋 部署步骤:
-       1. 将 config.json + hook_send_msg.js + runtime.json 上传到 Dashboard
+       1. 将 config.json + hook_send_msg.js 上传到 Dashboard
        2. 确保设备已连接 + {hluda-server|frida-server} 运行中
-       3. runtime.json 中填入 credentials(uid/token) 和设备 serial
+       3. Dashboard 中填入 credentials(uid/token) 和设备 serial
        4. 框架自动加载 hook_send_msg.js 注入目标 App
    - _unsupported warnings (if any)
 
